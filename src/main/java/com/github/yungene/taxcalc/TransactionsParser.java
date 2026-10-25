@@ -55,46 +55,48 @@ class TransactionsParser {
 		try (BufferedReader br = new BufferedReader(in)) {
 			String line;
 			while ((line = br.readLine()) != null) {
-				String[] values = line.split(COMMA_DELIMETER);
-				// splits don't have order ID
-				if (values.length >= 17) {
-					if (values[0].equals("Date")) {
-						// Skip the first title row if it exists
-						continue;
-					}
+				// Keep trailing empty fields so split/corporate-action rows still parse.
+				String[] values = line.split(COMMA_DELIMETER, -1);
+				if (values.length <= DegiroCSVMapping.TOTAL_VALUE_EUR) {
+					continue;
+				}
+				if (values[0].equals("Date")) {
+					// Skip the first title row if it exists
+					continue;
+				}
 
-					int[] dateVals = Arrays.stream(values[DegiroCSVMapping.DATE].split("-")).mapToInt(Integer::parseInt)
-							.toArray();
-					int[] timeVals = Arrays.stream(values[DegiroCSVMapping.TIME].split(":")).mapToInt(Integer::parseInt)
-							.toArray();
-					LocalDateTime dt = LocalDateTime.of(dateVals[2], dateVals[1], dateVals[0], timeVals[0],
-							timeVals[1]);
-					String productName = values[DegiroCSVMapping.PRODUCT_NAME];
-					String isin = values[DegiroCSVMapping.ISIN];
-					Stock stock = new Stock(productName, isin);
-					int quantity = Integer.parseInt(values[DegiroCSVMapping.QUANTITY]);
-					boolean isBuy = quantity >= 0;
-					long euroValue = decimalStringToLong(values[DegiroCSVMapping.VALUE_EUR]);
-					/*
-					 * String euroFeesString = values[DegiroCSVMapping.FEES_EUR]; if
-					 * (euroFeesString.isBlank()) { euroFeesString = "0"; }
-					 */
+				int[] dateVals = Arrays.stream(values[DegiroCSVMapping.DATE].split("-")).mapToInt(Integer::parseInt)
+						.toArray();
+				int[] timeVals = Arrays.stream(values[DegiroCSVMapping.TIME].split(":")).mapToInt(Integer::parseInt)
+						.toArray();
+				LocalDateTime dt = LocalDateTime.of(dateVals[2], dateVals[1], dateVals[0], timeVals[0],
+						timeVals[1]);
+				String productName = values[DegiroCSVMapping.PRODUCT_NAME];
+				String isin = values[DegiroCSVMapping.ISIN];
+				Stock stock = new Stock(productName, isin);
+				int quantity = Integer.parseInt(values[DegiroCSVMapping.QUANTITY]);
+				boolean isBuy = quantity >= 0;
+				long euroValue = decimalStringToLong(values[DegiroCSVMapping.VALUE_EUR]);
+				/*
+				 * String euroFeesString = values[DegiroCSVMapping.FEES_EUR]; if
+				 * (euroFeesString.isBlank()) { euroFeesString = "0"; }
+				 */
 //					long euroFees = decimalStringToLong(euroFeesString);
 //					if (euroFees > 0) {
 //						throw new RuntimeException(String.format("Fees are > 0 for %s", line));
 //					}
-					long euroTotalValue = decimalStringToLong(values[DegiroCSVMapping.TOTAL_VALUE_EUR]);
-					// We might be losing precision here
-					// We don't have any other way since Degiro only provides price in local
-					// currency, so we can only get it if we are dealing with EUR. Alternatively, we
-					// can use exchange rate, but don't think it's necessarily better.
-					long euroPrice = roundWorstCase(euroValue / quantity, isBuy);
-					long euroTotalPrice = roundWorstCase(euroTotalValue / quantity, isBuy);
-					String orderId = values[DegiroCSVMapping.ORDER_ID];
-					Transaction transaction = new Transaction(isBuy, dt, stock, Math.abs(quantity), Math.abs(euroPrice),
-							Math.abs(euroTotalPrice), orderId, seqNum++);
-					result.add(transaction);
-				}
+				long euroTotalValue = decimalStringToLong(values[DegiroCSVMapping.TOTAL_VALUE_EUR]);
+				// We might be losing precision here
+				// We don't have any other way since Degiro only provides price in local
+				// currency, so we can only get it if we are dealing with EUR. Alternatively, we
+				// can use exchange rate, but don't think it's necessarily better.
+				long euroPrice = roundWorstCase(euroValue / quantity, isBuy);
+				long euroTotalPrice = roundWorstCase(euroTotalValue / quantity, isBuy);
+				// Stock splits have no order ID.
+				String orderId = values.length > DegiroCSVMapping.ORDER_ID ? values[DegiroCSVMapping.ORDER_ID] : "";
+				Transaction transaction = new Transaction(isBuy, dt, stock, Math.abs(quantity), Math.abs(euroPrice),
+						Math.abs(euroTotalPrice), orderId, seqNum++);
+				result.add(transaction);
 			}
 		}
 
