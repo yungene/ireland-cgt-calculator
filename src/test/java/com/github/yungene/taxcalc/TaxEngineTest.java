@@ -345,8 +345,9 @@ public class TaxEngineTest {
 		assertEquals(6500 * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
 	}
 
-	// Test that it is FIFO within 4 weeks, not LIFO.
 	// Test that we don't use loss for offsetting if we sell wtihin 4 weeks of buy.
+	// FIFO matches 1 Mar then 14 Mar; LIFO matches 14 Mar then 1 Mar. Taxable
+	// result is the same because those lots are both 4-week losses.
 	@Test
 	public void testFourWeekSellNoReacquire1() {
 		Stock stockA = new Stock("Stock A", "IsinA");
@@ -360,16 +361,14 @@ public class TaxEngineTest {
 		// Buy 100 of A on 14 Mar 2021
 		var txBuyA3 = new Transaction(true, LocalDateTime.of(2021, 3, 14, 12, 0), stockA, 100,
 				Transaction.euroToMil(6, 0), Transaction.euroToMil(6, 0), "ba3", 6);
-		// Sell 100 of A on 21 Mar 2021, we use FIFO within 28 days, so first sell what
-		// we bought on 1 Mar 2021. We get loss of -300.00. We apply 4 week rule and
-		// don't use this loss for offsetting gains.
-		var txSellA1 = new Transaction(false, LocalDateTime.of(2021, 4, 1, 12, 0), stockA, 100,
+		// Sell 100 of A on 21 Mar 2021. FIFO matches the 1 Mar lot (loss -300.00);
+		// LIFO matches the 14 Mar lot (loss -400.00). 4 week rule applies either way.
+		var txSellA1 = new Transaction(false, LocalDateTime.of(2021, 3, 21, 12, 0), stockA, 100,
 				Transaction.euroToMil(2, 0), Transaction.euroToMil(2, 0), "sa1", 5);
-		// Sell 50 of A on 22 Mar 2021, we use FIFO within 28 days, so first sell what
-		// we bought on 14 Mar 2021. We get loss of -50.00. We apply 4 week rule and
-		// don't use this loss for offsetting gains.
-		var txSellA2 = new Transaction(false, LocalDateTime.of(2021, 4, 2, 12, 0), stockA, 50,
-				Transaction.euroToMil(5, 0), Transaction.euroToMil(5, 0), "sa2", 4);
+		// Sell 50 of A on 22 Mar 2021. FIFO matches 50 of the 14 Mar lot (loss -150.00);
+		// LIFO matches 50 of the 1 Mar lot (-100.00). 4 week rule applies either way.
+		var txSellA2 = new Transaction(false, LocalDateTime.of(2021, 3, 22, 12, 0), stockA, 50,
+				Transaction.euroToMil(3, 0), Transaction.euroToMil(3, 0), "sa2", 4);
 
 		// Sell 100 of A on 14 Jun 2021, we use normal FIFO as not buys in the last 4
 		// weeks. So we first sell what we bought on 1 Jan 2020. We get a profit of
@@ -384,16 +383,17 @@ public class TaxEngineTest {
 		// days. We get 2000.00 profit.
 		var txSellB1 = new Transaction(false, LocalDateTime.of(2021, 11, 14, 12, 0), stockB, 2000,
 				Transaction.euroToMil(2, 0), Transaction.euroToMil(2, 0), "sb1", 1);
-		TaxEngine te = new TaxEngine(
-				List.of(txSellB1, txBuyB1, txSellA3, txSellA2, txSellA1, txBuyA3, txBuyA2, txBuyA1));
-		te.calculateTaxFull();
+		List<Transaction> txs = List.of(txSellB1, txBuyB1, txSellA3, txSellA2, txSellA1, txBuyA3, txBuyA2, txBuyA1);
+		for (boolean fifoFourWeekRule : new boolean[] { true, false }) {
+			TaxEngine te = new TaxEngine(txs, fifoFourWeekRule);
+			te.calculateTaxFull();
 
-		var actualTR2021 = te.reports.get(2021);
-		assertNotNull(actualTR2021);
-		// We make 2000.00 gain on Stock B. We make -(300.00+50.00) loss on Stock A, but
-		// due to four week rule we are not going to use this loss for offsetting. We
-		// then make 700.00 gain on Stock A. So we expect net gains to be 2700.00.
-		assertEquals(2700 * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
+			var actualTR2021 = te.reports.get(2021);
+			assertNotNull(actualTR2021);
+			// We make 2000.00 gain on Stock B. 4-week losses on A are disregarded by design. We then
+			// make 700.00 gain on Stock A (matched against the 2020 lot). Net 2700.00.
+			assertEquals(2700 * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
+		}
 	}
 
 	// Sell within28 days for profit
@@ -429,14 +429,17 @@ public class TaxEngineTest {
 		// days. We get 2000.00 profit.
 		var txSellB1 = new Transaction(false, LocalDateTime.of(2021, 11, 14, 12, 0), stockB, 2000,
 				Transaction.euroToMil(2, 0), Transaction.euroToMil(2, 0), "sb1", 1);
-		TaxEngine te = new TaxEngine(List.of(txSellB1, txBuyB1, txSellA3, txBuyA3, txSellA1, txBuyA2, txBuyA1));
-		te.calculateTaxFull();
+		List<Transaction> txs = List.of(txSellB1, txBuyB1, txSellA3, txBuyA3, txSellA1, txBuyA2, txBuyA1);
+		for (boolean fifoFourWeekRule : new boolean[] { true, false }) {
+			TaxEngine te = new TaxEngine(txs, fifoFourWeekRule);
+			te.calculateTaxFull();
 
-		var actualTR2021 = te.reports.get(2021);
-		assertNotNull(actualTR2021);
-		// We make 2000.00 gain on Stock B. We make (100+450) on Stock A. So we expect
-		// net gains to be 2550.00.
-		assertEquals((100 + 450 + 2000) * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
+			var actualTR2021 = te.reports.get(2021);
+			assertNotNull(actualTR2021);
+			// We make 2000.00 gain on Stock B. We make (100+450) on Stock A. So we expect
+			// net gains to be 2550.00.
+			assertEquals((100 + 450 + 2000) * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
+		}
 	}
 
 	// sell within 28 days for profit more than bought
@@ -474,15 +477,17 @@ public class TaxEngineTest {
 		// days. We get 2000.00 profit.
 		var txSellB1 = new Transaction(false, LocalDateTime.of(2021, 11, 14, 12, 0), stockB, 2000,
 				Transaction.euroToMil(2, 0), Transaction.euroToMil(2, 0), "sb1", 1);
-		TaxEngine te = new TaxEngine(
-				List.of(txSellB1, txBuyB1, txSellA3, txBuyA4, txSellA1, txBuyA3, txBuyA2, txBuyA1));
-		te.calculateTaxFull();
+		List<Transaction> txs = List.of(txSellB1, txBuyB1, txSellA3, txBuyA4, txSellA1, txBuyA3, txBuyA2, txBuyA1);
+		for (boolean fifoFourWeekRule : new boolean[] { true, false }) {
+			TaxEngine te = new TaxEngine(txs, fifoFourWeekRule);
+			te.calculateTaxFull();
 
-		var actualTR2021 = te.reports.get(2021);
-		assertNotNull(actualTR2021);
-		// We make 2000.00 gain on Stock B. We make (400+100) on Stock A. So we expect
-		// net gains to be 2500.00.
-		assertEquals((100 + 400 + 2000) * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
+			var actualTR2021 = te.reports.get(2021);
+			assertNotNull(actualTR2021);
+			// We make 2000.00 gain on Stock B. We make (400+100) on Stock A. So we expect
+			// net gains to be 2500.00. Remainder after the 4-week lot is always FIFO.
+			assertEquals((100 + 400 + 2000) * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
+		}
 	}
 
 	// Test 28 day boundaries. It is not fully clear, but I think it should be
@@ -582,13 +587,16 @@ public class TaxEngineTest {
 		var txSellA1 = new Transaction(false, LocalDateTime.of(2023, 3, 29, 2, 0), stockA, 1000,
 				Transaction.euroToMil(4, 0), Transaction.euroToMil(4, 0), "sa1", 7);
 
-		TaxEngine te = new TaxEngine(List.of(txBuyA1, txBuyA2, txSellA1));
-		te.calculateTaxFull();
+		List<Transaction> txs = List.of(txBuyA1, txBuyA2, txSellA1);
+		for (boolean fifoFourWeekRule : new boolean[] { true, false }) {
+			TaxEngine te = new TaxEngine(txs, fifoFourWeekRule);
+			te.calculateTaxFull();
 
-		var actualTR2023 = te.reports.get(2023);
-		assertNotNull(actualTR2023);
-		// We expect a profit
-		assertEquals(1000 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+			var actualTR2023 = te.reports.get(2023);
+			assertNotNull(actualTR2023);
+			// We expect a profit from the 4-week lot; only one lot is in the window.
+			assertEquals(1000 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+		}
 	}
 
 	@Test
@@ -602,14 +610,17 @@ public class TaxEngineTest {
 		var txSellA1 = new Transaction(false, LocalDateTime.of(2023, 3, 21, 2, 0), stockA, 1500,
 				Transaction.euroToMil(4, 0), Transaction.euroToMil(4, 0), "sa1", 7);
 
-		TaxEngine te = new TaxEngine(List.of(txBuyA1, txBuyA2, txSellA1));
-		te.calculateTaxFull();
+		List<Transaction> txs = List.of(txBuyA1, txBuyA2, txSellA1);
+		for (boolean fifoFourWeekRule : new boolean[] { true, false }) {
+			TaxEngine te = new TaxEngine(txs, fifoFourWeekRule);
+			te.calculateTaxFull();
 
-		var actualTR2023 = te.reports.get(2023);
-		assertNotNull(actualTR2023);
-		// We make 1000.00 profit on shares bought in last 4 weeks, we make -500.00 loss
-		// on shares bought >4weeks ago.
-		assertEquals((1000 - 500) * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+			var actualTR2023 = te.reports.get(2023);
+			assertNotNull(actualTR2023);
+			// We make 1000.00 profit on shares bought in last 4 weeks, we make -500.00 loss
+			// on shares bought >4weeks ago. Only one lot is in the 4-week window.
+			assertEquals((1000 - 500) * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+		}
 	}
 
 	@Test
@@ -623,19 +634,22 @@ public class TaxEngineTest {
 		var txSellA1 = new Transaction(false, LocalDateTime.of(2023, 3, 21, 2, 0), stockA, 1500,
 				Transaction.euroToMil(4, 0), Transaction.euroToMil(4, 0), "sa1", 7);
 
-		TaxEngine te = new TaxEngine(List.of(txBuyA1, txBuyA2, txSellA1));
-		te.calculateTaxFull();
+		List<Transaction> txs = List.of(txBuyA1, txBuyA2, txSellA1);
+		for (boolean fifoFourWeekRule : new boolean[] { true, false }) {
+			TaxEngine te = new TaxEngine(txs, fifoFourWeekRule);
+			te.calculateTaxFull();
 
-		var actualTR2023 = te.reports.get(2023);
-		assertNotNull(actualTR2023);
-		// We make -1000.00 loss on sale of shares bought <4 weeks ago, but we disregard
-		// this loss for simplicity due to 4 weeks rule. We make 500 gain on older
-		// shares and we count it for taxes.
-		assertEquals(500 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+			var actualTR2023 = te.reports.get(2023);
+			assertNotNull(actualTR2023);
+			// We make -1000.00 loss on sale of shares bought <4 weeks ago, but we disregard
+			// this loss for simplicity due to 4 weeks rule. We make 500 gain on older
+			// shares and we count it for taxes. Only one lot is in the 4-week window.
+			assertEquals(500 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+		}
 	}
 
 	// Test that we work at a 1 share granularity, not at a transaction granularity.
-	// Overall, transaction made a loss, but
+	// FIFO vs LIFO changes which 4-week lots are treated as the loss vs the gain.
 	@Test
 	public void testFourWeekRuleFIFOProfitLossGranularity() {
 		Stock stockA = new Stock("Stock A", "IsinA");
@@ -647,15 +661,50 @@ public class TaxEngineTest {
 		var txSellA1 = new Transaction(false, LocalDateTime.of(2023, 1, 21, 2, 0), stockA, 1500,
 				Transaction.euroToMil(4, 0), Transaction.euroToMil(4, 0), "sa1", 7);
 
-		TaxEngine te = new TaxEngine(List.of(txBuyA1, txBuyA2, txSellA1));
-		te.calculateTaxFull();
+		List<Transaction> txs = List.of(txBuyA1, txBuyA2, txSellA1);
+		for (boolean fifoFourWeekRule : new boolean[] { true, false }) {
+			TaxEngine te = new TaxEngine(txs, fifoFourWeekRule);
+			te.calculateTaxFull();
 
-		var actualTR2023 = te.reports.get(2023);
-		assertNotNull(actualTR2023);
-		// We make -1000.00 loss on sale of shares bought <4 weeks ago, but we disregard
-		// this loss for simplicity due to 4 weeks rule. We make 500 gain on shares <4
-		// weeks ago and we count it for taxes. But since we work at per share level we
-		// add up all profits and disregard all losses.
-		assertEquals(500 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+			var actualTR2023 = te.reports.get(2023);
+			assertNotNull(actualTR2023);
+			if (fifoFourWeekRule) {
+				// FIFO: match 1000 @ 5 (loss disregarded) then 500 @ 3 (gain 500).
+				assertEquals(500 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+			} else {
+				// LIFO: match 1000 @ 3 (gain 1000) then 500 @ 5 (loss disregarded).
+				assertEquals(1000 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+			}
+		}
+	}
+
+	// Partial 4-week match must put the leftover lot back on the same end.
+	@Test
+	public void testFourWeekRulePartialLotRemainder() {
+		Stock stockA = new Stock("Stock A", "IsinA");
+		var txBuyA1 = new Transaction(true, LocalDateTime.of(2023, 3, 10, 12, 0), stockA, 100,
+				Transaction.euroToMil(5, 0), Transaction.euroToMil(5, 0), "ba1", 4);
+		var txBuyA2 = new Transaction(true, LocalDateTime.of(2023, 3, 20, 12, 0), stockA, 100,
+				Transaction.euroToMil(3, 0), Transaction.euroToMil(3, 0), "ba2", 3);
+		var txSellA1 = new Transaction(false, LocalDateTime.of(2023, 4, 1, 12, 0), stockA, 40,
+				Transaction.euroToMil(4, 0), Transaction.euroToMil(4, 0), "sa1", 2);
+		var txSellA2 = new Transaction(false, LocalDateTime.of(2023, 4, 2, 12, 0), stockA, 80,
+				Transaction.euroToMil(4, 0), Transaction.euroToMil(4, 0), "sa2", 1);
+
+		List<Transaction> txs = List.of(txBuyA1, txBuyA2, txSellA1, txSellA2);
+		for (boolean fifoFourWeekRule : new boolean[] { true, false }) {
+			TaxEngine te = new TaxEngine(txs, fifoFourWeekRule);
+			te.calculateTaxFull();
+
+			var actualTR2023 = te.reports.get(2023);
+			assertNotNull(actualTR2023);
+			if (fifoFourWeekRule) {
+				// FIFO: 40 then 60 of the @5 lot (losses disregarded), then 20 of @3 (gain 20).
+				assertEquals(20 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+			} else {
+				// LIFO: 40 then 60 of the @3 lot (gain 100), then 20 of @5 (loss disregarded).
+				assertEquals(100 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+			}
+		}
 	}
 }

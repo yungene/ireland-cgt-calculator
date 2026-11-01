@@ -14,9 +14,16 @@ public class TaxEngine {
 
 	List<Transaction> transactions;
 	Map<Integer, TaxReport> reports;
+	// When true, match fourWeeksBuys oldest-first. Default is LIFO (newest-first).
+	final boolean fifoFourWeekRule;
 
 	public TaxEngine(List<Transaction> transactions) {
+		this(transactions, false);
+	}
+
+	public TaxEngine(List<Transaction> transactions, boolean fifoFourWeekRule) {
 		this.transactions = new ArrayList<>(transactions);
+		this.fifoFourWeekRule = fifoFourWeekRule;
 		// Sort by datetime, or inverse seqNum for tie-breaker.
 		this.transactions.sort((o1, o2) -> {
 			int comp = o1.getDatetime().compareTo(o2.getDatetime());
@@ -68,7 +75,7 @@ public class TaxEngine {
 						&& stockState.futureBuys.getFirst().getDatetime().isBefore(futureThreshold)) {
 					sellReport.fourWeekRuleApplied |= true;
 					sellReport.buyWithinFourWeeksAfterSell |= true;
-					var sbPair = this.matchBuyAndSell(tx, stockState.futureBuys, txDeque);
+					var sbPair = this.matchBuyAndSell(tx, stockState.futureBuys, txDeque, true);
 					tx = sbPair[0];
 					stockState.futureBuysFourWeeksRule.addLast(sbPair[1]);
 				}
@@ -82,11 +89,11 @@ public class TaxEngine {
 						&& stockState.fourWeeksBuys.getFirst().getDatetime().isAfter(fwThreshold)) {
 					sellReport.fourWeekRuleApplied |= true;
 					sellReport.sellWithinFourWeeksAfterBuy |= true;
-					var sbPair = this.matchBuyAndSell(tx, stockState.fourWeeksBuys, txDeque);
+					var sbPair = this.matchBuyAndSell(tx, stockState.fourWeeksBuys, txDeque, this.fifoFourWeekRule);
 					tx = sbPair[0];
 					sellReport.setBuyTransaction(sbPair[1]);
 				} else if (toSell > 0 && !stockState.oldBuys.isEmpty()) {
-					var sbPair = this.matchBuyAndSell(tx, stockState.oldBuys, txDeque);
+					var sbPair = this.matchBuyAndSell(tx, stockState.oldBuys, txDeque, true);
 					tx = sbPair[0];
 					sellReport.setBuyTransaction(sbPair[1]);
 				} else {
@@ -103,15 +110,21 @@ public class TaxEngine {
 		}
 	}
 
-	private Transaction[] matchBuyAndSell(Transaction sellTx, Deque<Transaction> buyDeque, Deque<Transaction> txDeque) {
+	private Transaction[] matchBuyAndSell(Transaction sellTx, Deque<Transaction> buyDeque, Deque<Transaction> txDeque,
+			boolean fifo) {
 		int toSell = sellTx.getQuantity();
-		var buyTx = buyDeque.removeFirst();
+		var buyTx = fifo ? buyDeque.removeFirst() : buyDeque.removeLast();
 		Transaction matchedBuyTx = buyTx;
 		if (buyTx.getQuantity() > toSell) {
 			// we need to split the buy tx into 2
 			matchedBuyTx = buyTx.copyWithNewQuantity(toSell);
 			var remTx = buyTx.copyWithNewQuantity(buyTx.getQuantity() - toSell);
-			buyDeque.addFirst(remTx);
+			// Put the leftover lot back on the same end it was taken from.
+			if (fifo) {
+				buyDeque.addFirst(remTx);
+			} else {
+				buyDeque.addLast(remTx);
+			}
 		} else if (buyTx.getQuantity() < toSell) {
 			txDeque.addFirst(sellTx.copyWithNewQuantity(toSell - buyTx.getQuantity()));
 			sellTx = sellTx.copyWithNewQuantity(buyTx.getQuantity());

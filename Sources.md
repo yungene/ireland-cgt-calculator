@@ -34,7 +34,14 @@ Example on Revenue states that loss on sale after purchase within 28 days cannot
 
 > (3) Where a loss accrues to a person on the disposal of shares and such person reacquires shares of the same class within 4 weeks after the disposal, that loss shall not be allowable under section 538 or 546 otherwise than by deduction from a chargeable gain accruing to such person on the disposal of the shares reacquired; but, if the quantity of shares so reacquired is less than the quantity so disposed of, such proportion of the loss shall be allowable under section 538 or 546 as bears the same proportion to the loss on the disposal as the quantity not reacquired bears to the quantity disposed of.
 
-### Why use FIFO within 4 weeks vs LIFO
+### FIFO within 4 weeks vs LIFO
+
+This is not very clear. But as of 2026-10-25, Revenue website mentions LIFO, so it appears that LIFO might be the way. This would align with the goal of stopping someone from buying replacement shares before realising the losses - to stop workaround for 581.3.
+
+On [Capital Gains Tax (CGT) on the disposal of an asset ](https://www.revenue.ie/en/gains-gifts-and-inheritance/transfering-an-asset/selling-or-disposing-of-shares.aspx), they say
+> Where shares are sold within four weeks of purchase, Revenue treat the shares sold as being those shares purchased in the four weeks prior. This is known as the *last in, first out* rule. Where the number of shares sold exceeds the shares purchased in the four weeks prior, the normal FIFO rule applies to the excess shares.
+
+--
 
 The previous act says " the shares disposed of shall be identified with the shares so acquired within those 4 weeks.". We get more clarification in one of the Revenue's manuals.
 
