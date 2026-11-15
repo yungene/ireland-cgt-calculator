@@ -16,13 +16,24 @@ public class TaxEngine {
 	Map<Integer, TaxReport> reports;
 	// When true, match fourWeeksBuys oldest-first. Default is LIFO (newest-first).
 	final boolean fifoFourWeekRule;
+	private final CorporateActionRegistry corporateActions;
 
+	// TODO: consolidate ctors
 	public TaxEngine(List<Transaction> transactions) {
-		this(transactions, false);
+		this(transactions, CorporateActionRegistry.empty(), false);
 	}
 
 	public TaxEngine(List<Transaction> transactions, boolean fifoFourWeekRule) {
+		this(transactions, CorporateActionRegistry.empty(), fifoFourWeekRule);
+	}
+
+	public TaxEngine(List<Transaction> transactions, CorporateActionRegistry corporateActions) {
+		this(transactions, corporateActions, false);
+	}
+
+	public TaxEngine(List<Transaction> transactions, CorporateActionRegistry corporateActions, boolean fifoFourWeekRule) {
 		this.transactions = new ArrayList<>(transactions);
+		this.corporateActions = corporateActions;
 		this.fifoFourWeekRule = fifoFourWeekRule;
 		// Sort by datetime, or inverse seqNum for tie-breaker.
 		this.transactions.sort((o1, o2) -> {
@@ -41,9 +52,15 @@ public class TaxEngine {
 			System.out.println("Already processed. Return without reprocess.");
 			return;
 		}
+
+		// Calculate assetIds. We take the oldest ISIN to be the canonical assert ID.
+		Map<String, String> isinToAssetId = getIsinToAssetIdMap();
+		List<CorporateAction> actions = corporateActions.getActions();
+		actions.sort((a, b) -> a.effectiveDate.compareTo(b.effectiveDate));
+
 		Map<String, StockState> stockStates = new HashMap<>();
 		for (var tx : this.transactions) {
-			String isin = tx.getStock().getIsin();
+			String isin = resolveIsin(isinToAssetId, tx.getStock().getIsin());
 			stockStates.putIfAbsent(isin, new StockState(isin));
 			if (tx.isBuy()) {
 				stockStates.get(isin).futureBuys.addLast(tx);
@@ -51,13 +68,24 @@ public class TaxEngine {
 		}
 
 		Deque<Transaction> txDeque = new LinkedList<>(this.transactions);
-
-		while (!txDeque.isEmpty()) {
+		int actionIndex = 0;
+		while (!txDeque.isEmpty() || actionIndex < actions.size()) {
+			CorporateAction nextAction = actionIndex < actions.size() ? actions.get(actionIndex) : null;
+			if (nextAction != null && (txDeque.isEmpty()
+					|| !txDeque.getFirst().getDatetime().isBefore(nextAction.effectiveDate.atStartOfDay()))) {
+				CorporateAction action = nextAction;
+				actionIndex++;
+				String assetId = resolveIsin(isinToAssetId, action.oldIsin);
+				StockState state = stockStates.computeIfAbsent(assetId, id -> new StockState(id));
+				state.applySplit(action);
+				System.out.println("Applied registered split: " + action.oldIsin + " -> " + action.newIsin + " (" + action.ratio + ":1) on " + action.effectiveDate);
+				continue;
+			}
 			var tx = txDeque.removeFirst();
 			int txYear = tx.getDatetime().getYear();
 			this.reports.putIfAbsent(txYear, new TaxReport(txYear));
 
-			var isin = tx.getStock().getIsin();
+			var isin = resolveIsin(isinToAssetId, tx.getStock().getIsin());
 			var stockState = stockStates.get(isin);
 			if (tx.isBuy()) {
 				stockState.syncQueues(tx);
@@ -131,5 +159,29 @@ public class TaxEngine {
 		}
 		// TODO: make this a class
 		return new Transaction[] { sellTx, matchedBuyTx };
+	}
+
+	// Calculate assetIds. We take the oldest ISIN to be the canonical assert ID.
+	private Map<String, String> getIsinToAssetIdMap() {
+		Map<String, String> isinToAssetId = new HashMap<>();
+		List<CorporateAction> actions = corporateActions.getActions();
+		actions.sort((a, b) -> a.effectiveDate.compareTo(b.effectiveDate));
+		for (CorporateAction action : actions) {
+			String canonical = resolveIsin(isinToAssetId, action.oldIsin);
+			String priorNewCanonical = resolveIsin(isinToAssetId, action.newIsin);
+			if (!priorNewCanonical.equals(action.newIsin) && !priorNewCanonical.equals(canonical)) {
+				throw new IllegalArgumentException("Corporate action maps " + action.newIsin
+						+ " to a different existing asset; split/ISIN migration actions must be one-to-one");
+			}
+			isinToAssetId.put(action.oldIsin, canonical);
+			isinToAssetId.put(action.newIsin, canonical);
+		}
+		return isinToAssetId;
+	}
+
+
+	private static String resolveIsin(Map<String, String> aliases, String isin) {
+		String id = aliases.get(isin);
+		return id == null ? isin : id;
 	}
 }

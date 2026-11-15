@@ -1,6 +1,10 @@
 /target/
 !.mvn/wrapper/maven-wrapper.jar
 
+### Personal
+
+/agents/
+
 ### Degiro test files
 Transactions.csv
 degiro-*

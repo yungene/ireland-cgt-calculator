@@ -1,6 +1,9 @@
 package com.github.yungene.taxcalc;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -40,6 +43,7 @@ class Transaction {
 	// Can be used for quick ordering. This is assumed to have the same or higher
 	// resolution that datetime.
 	private int seqNum;
+	private final List<StockSplitAdjustment> splitAdjustments = new ArrayList<>();
 
 	public Transaction(boolean isBuy, LocalDateTime datetime, Stock stock, int quantity, long euroPrice,
 			long euroTotalPrice, String orderId, int seqNum) {
@@ -86,6 +90,24 @@ class Transaction {
 		return euroPrice;
 	}
 
+	void applySplit(CorporateAction action) {
+		if (!isBuy) throw new IllegalStateException("Only buy lots can be scaled for a split");
+		double scaled = quantity * action.ratio;
+		if (scaled > Integer.MAX_VALUE || Math.abs(scaled - Math.rint(scaled)) > 0.000001) {
+			throw new IllegalArgumentException("Split produces an unsupported fractional or oversized share quantity for " + stock.getIsin());
+		}
+		int quantityBefore = quantity;
+		long unitBasisBefore = euroTotalPrice;
+		quantity = (int) Math.rint(scaled);
+		euroPrice = Math.round(euroPrice / action.ratio);
+		euroTotalPrice = Math.round(euroTotalPrice / action.ratio);
+		splitAdjustments.add(new StockSplitAdjustment(action, quantityBefore, quantity, unitBasisBefore, euroTotalPrice));
+	}
+
+	public List<StockSplitAdjustment> getSplitAdjustments() {
+		return Collections.unmodifiableList(splitAdjustments);
+	}
+
 	// This spreads out fees over all the shares.
 	public long getEuroTotalPrice() {
 		return this.euroTotalPrice;
@@ -113,7 +135,7 @@ class Transaction {
 	public String toString() {
 		return "Transaction [isBuy=" + isBuy + ", datetime=" + datetime + ", stock=" + stock + ", quantity=" + quantity
 				+ ", euroPrice=" + euroPrice + ", euroTotalPrice=" + euroTotalPrice + ", orderId=" + orderId
-				+ ", seqNum=" + seqNum + "]";
+				+ ", seqNum=" + seqNum + ", splitAdjustments=" + splitAdjustments + "]";
 	}
 
 	public Transaction copyWithNewQuantity(int quantity) {
@@ -123,8 +145,10 @@ class Transaction {
 		if (quantity > this.quantity) {
 			throw new RuntimeException("Cannot increase quantity.");
 		}
-		return new Transaction(this.isBuy, this.datetime, this.stock, quantity, this.euroPrice, this.euroTotalPrice,
-				this.orderId, this.seqNum);
+		Transaction copy = new Transaction(this.isBuy, this.datetime, this.stock, quantity, this.euroPrice,
+				this.euroTotalPrice, this.orderId, this.seqNum);
+		copy.splitAdjustments.addAll(this.splitAdjustments);
+		return copy;
 	}
 
 	@Override

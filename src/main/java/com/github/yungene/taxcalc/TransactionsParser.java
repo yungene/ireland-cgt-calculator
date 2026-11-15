@@ -7,17 +7,18 @@ import java.io.IOException;
 import java.io.Reader;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 class TransactionsParser {
 	final static String COMMA_DELIMETER = ",";
 
-	/**
-	 * Ugly way of mapping columns to indices.
-	 */
+	/** CSV column positions. */
 	static class DegiroCSVMapping {
 		final static int DATE = 0;
 		final static int TIME = 1;
@@ -25,9 +26,36 @@ class TransactionsParser {
 		final static int ISIN = 3;
 		final static int QUANTITY = 6;
 		final static int VALUE_EUR = 11;
-		final static int FEES_EUR = 14;
 		final static int TOTAL_VALUE_EUR = 15;
 		final static int ORDER_ID = 16;
+	}
+
+	/** A parsed source row, retaining signed broker values until classification is complete. */
+	private static final class DegiroRow {
+		final LocalDateTime datetime;
+		final String productName;
+		final String isin;
+		final int signedQuantity;
+		final BigDecimal valueEur;
+		final BigDecimal totalValueEur;
+		final String orderId;
+		final int seqNum;
+
+		DegiroRow(LocalDateTime datetime, String productName, String isin, int signedQuantity,
+				BigDecimal valueEur, BigDecimal totalValueEur, String orderId, int seqNum) {
+			this.datetime = datetime;
+			this.productName = productName;
+			this.isin = isin;
+			this.signedQuantity = signedQuantity;
+			this.valueEur = valueEur;
+			this.totalValueEur = totalValueEur;
+			this.orderId = orderId;
+			this.seqNum = seqNum;
+		}
+
+		boolean isBookkeepingAt(LocalDate date) {
+			return datetime.toLocalDate().equals(date) && datetime.toLocalTime().equals(LocalTime.MIDNIGHT);
+		}
 	}
 
 	private int seqNum;
@@ -36,84 +64,125 @@ class TransactionsParser {
 		this.seqNum = 0;
 	}
 
-	/**
-	 * Sequence number does not make much sense if this method is called multiple
-	 * times.
-	 * 
-	 * @param file
-	 * @return
-	 * @throws IOException
-	 */
 	public List<Transaction> parseFile(File file) throws IOException {
-		try (FileReader fr = new FileReader(file)) {
-			return parseCsv(fr);
+		return parseFile(file, CorporateActionRegistry.empty());
+	}
+
+	public List<Transaction> parseFile(File file, CorporateActionRegistry registry) throws IOException {
+		try (FileReader reader = new FileReader(file)) {
+			return parseCsv(reader, registry);
 		}
 	}
 
 	List<Transaction> parseCsv(Reader in) throws IOException {
-		List<Transaction> result = new ArrayList<Transaction>();
-		try (BufferedReader br = new BufferedReader(in)) {
-			String line;
-			while ((line = br.readLine()) != null) {
-				// Keep trailing empty fields so split/corporate-action rows still parse.
-				String[] values = line.split(COMMA_DELIMETER, -1);
-				if (values.length <= DegiroCSVMapping.TOTAL_VALUE_EUR) {
-					continue;
-				}
-				if (values[0].equals("Date")) {
-					// Skip the first title row if it exists
-					continue;
-				}
+		return parseCsv(in, CorporateActionRegistry.empty());
+	}
 
-				int[] dateVals = Arrays.stream(values[DegiroCSVMapping.DATE].split("-")).mapToInt(Integer::parseInt)
-						.toArray();
-				int[] timeVals = Arrays.stream(values[DegiroCSVMapping.TIME].split(":")).mapToInt(Integer::parseInt)
-						.toArray();
-				LocalDateTime dt = LocalDateTime.of(dateVals[2], dateVals[1], dateVals[0], timeVals[0],
-						timeVals[1]);
-				String productName = values[DegiroCSVMapping.PRODUCT_NAME];
-				String isin = values[DegiroCSVMapping.ISIN];
-				Stock stock = new Stock(productName, isin);
-				int quantity = Integer.parseInt(values[DegiroCSVMapping.QUANTITY]);
-				boolean isBuy = quantity >= 0;
-				long euroValue = decimalStringToLong(values[DegiroCSVMapping.VALUE_EUR]);
-				/*
-				 * String euroFeesString = values[DegiroCSVMapping.FEES_EUR]; if
-				 * (euroFeesString.isBlank()) { euroFeesString = "0"; }
-				 */
-//					long euroFees = decimalStringToLong(euroFeesString);
-//					if (euroFees > 0) {
-//						throw new RuntimeException(String.format("Fees are > 0 for %s", line));
-//					}
-				long euroTotalValue = decimalStringToLong(values[DegiroCSVMapping.TOTAL_VALUE_EUR]);
-				// We might be losing precision here
-				// We don't have any other way since Degiro only provides price in local
-				// currency, so we can only get it if we are dealing with EUR. Alternatively, we
-				// can use exchange rate, but don't think it's necessarily better.
-				long euroPrice = roundWorstCase(euroValue / quantity, isBuy);
-				long euroTotalPrice = roundWorstCase(euroTotalValue / quantity, isBuy);
-				// Stock splits have no order ID.
-				String orderId = values.length > DegiroCSVMapping.ORDER_ID ? values[DegiroCSVMapping.ORDER_ID] : "";
-				Transaction transaction = new Transaction(isBuy, dt, stock, Math.abs(quantity), Math.abs(euroPrice),
-						Math.abs(euroTotalPrice), orderId, seqNum++);
-				result.add(transaction);
+	List<Transaction> parseCsv(Reader in, CorporateActionRegistry registry) throws IOException {
+		List<DegiroRow> rows = parseRows(in);
+		Set<DegiroRow> bookkeepingRows = findCorporateActionRows(rows, registry.getActions());
+		List<Transaction> transactions = new ArrayList<>();
+		for (DegiroRow row : rows) {
+			if (!bookkeepingRows.contains(row)) transactions.add(toTransaction(row));
+		}
+		return transactions;
+	}
+
+	private List<DegiroRow> parseRows(Reader in) throws IOException {
+		List<DegiroRow> rows = new ArrayList<>();
+		try (BufferedReader reader = new BufferedReader(in)) {
+			String line;
+			while ((line = reader.readLine()) != null) {
+				String[] values = line.split(COMMA_DELIMETER, -1);
+				if (values.length == 0 || values[0].equals("Date")) continue;
+				if (values.length <= DegiroCSVMapping.TOTAL_VALUE_EUR) {
+					// TODO: log warning
+					continue;
+				}
+				try {
+					LocalDate date = parseDate(values[DegiroCSVMapping.DATE]);
+					LocalTime time = parseTime(values[DegiroCSVMapping.TIME]);
+					String orderId = values.length > DegiroCSVMapping.ORDER_ID ? values[DegiroCSVMapping.ORDER_ID] : "";
+					rows.add(new DegiroRow(LocalDateTime.of(date, time), values[DegiroCSVMapping.PRODUCT_NAME],
+							values[DegiroCSVMapping.ISIN], Integer.parseInt(values[DegiroCSVMapping.QUANTITY]),
+							new BigDecimal(values[DegiroCSVMapping.VALUE_EUR]),
+							new BigDecimal(values[DegiroCSVMapping.TOTAL_VALUE_EUR]), orderId, seqNum++));
+				} catch (RuntimeException e) {
+					throw new IllegalArgumentException("Unable to parse DeGiro transaction row: " + line, e);
+				}
 			}
 		}
+		return rows;
+	}
 
-		return result;
+	private LocalDate parseDate(String value) {
+		String[] parts = value.split("-", -1);
+		if (parts.length != 3) throw new IllegalArgumentException("Expected date in dd-MM-yyyy format");
+		return LocalDate.of(Integer.parseInt(parts[2]), Integer.parseInt(parts[1]), Integer.parseInt(parts[0]));
+	}
+
+	private LocalTime parseTime(String value) {
+		String[] parts = value.split(":", -1);
+		if (parts.length != 2) throw new IllegalArgumentException("Expected time in HH:mm format");
+		return LocalTime.of(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+	}
+
+	private Set<DegiroRow> findCorporateActionRows(List<DegiroRow> rows, List<CorporateAction> actions) {
+		Set<DegiroRow> matchedRows = new HashSet<>();
+		for (CorporateAction action : actions) {
+			List<DegiroRow> outgoingRows = new ArrayList<>();
+			List<DegiroRow> incomingRows = new ArrayList<>();
+			for (DegiroRow row : rows) {
+				if (!row.isBookkeepingAt(action.effectiveDate)) continue;
+				if (row.isin.equals(action.oldIsin)) outgoingRows.add(row);
+				if (row.isin.equals(action.newIsin)) incomingRows.add(row);
+			}
+			if (outgoingRows.isEmpty() && incomingRows.isEmpty()) continue;
+			if (outgoingRows.size() != 1 || incomingRows.size() != 1) {
+				throw new IllegalArgumentException("Incomplete or duplicate DeGiro rows for corporate action "
+						+ action.oldIsin + " -> " + action.newIsin + " on " + action.effectiveDate);
+			}
+			DegiroRow outgoing = outgoingRows.get(0);
+			DegiroRow incoming = incomingRows.get(0);
+			validateCorporateActionPair(action, outgoing, incoming);
+			if (!matchedRows.add(outgoing) || !matchedRows.add(incoming)) {
+				throw new IllegalArgumentException("A DeGiro row matched more than one corporate action on " + action.effectiveDate);
+			}
+		}
+		return matchedRows;
+	}
+
+	private void validateCorporateActionPair(CorporateAction action, DegiroRow outgoing, DegiroRow incoming) {
+		BigDecimal quantityRatio = BigDecimal.valueOf(Math.abs((long) incoming.signedQuantity))
+				.divide(BigDecimal.valueOf(Math.abs((long) outgoing.signedQuantity)), 12, RoundingMode.HALF_UP);
+		BigDecimal expectedRatio = BigDecimal.valueOf(action.ratio);
+		boolean valid = outgoing.signedQuantity < 0 && incoming.signedQuantity > 0
+				&& quantityRatio.subtract(expectedRatio).abs().compareTo(new BigDecimal("0.000001")) <= 0
+				&& outgoing.totalValueEur.add(incoming.totalValueEur).abs().compareTo(new BigDecimal("0.05")) < 0
+				&& outgoing.productName.equals(incoming.productName);
+		if (!valid) {
+			throw new IllegalArgumentException("DeGiro rows do not match registered corporate action "
+					+ action.oldIsin + " -> " + action.newIsin + " on " + action.effectiveDate);
+		}
+	}
+
+	private Transaction toTransaction(DegiroRow row) {
+		boolean isBuy = row.signedQuantity >= 0;
+		int quantity = Math.abs(row.signedQuantity);
+		long euroValue = decimalStringToLong(row.valueEur.toPlainString());
+		long euroTotalValue = decimalStringToLong(row.totalValueEur.toPlainString());
+		// DeGiro provides EUR value; retain the existing conservative rounding policy.
+		long euroPrice = roundWorstCase(euroValue / row.signedQuantity, isBuy);
+		long euroTotalPrice = roundWorstCase(euroTotalValue / row.signedQuantity, isBuy);
+		return new Transaction(isBuy, row.datetime, new Stock(row.productName, row.isin), quantity,
+				Math.abs(euroPrice), Math.abs(euroTotalPrice), row.orderId, row.seqNum);
 	}
 
 	static long decimalStringToLong(String val) {
 		return new BigDecimal(val).setScale(4, RoundingMode.HALF_UP).unscaledValue().longValueExact();
 	}
 
-	// Round down for buys, and round up for sells.
-	// This way any error due to precision will benefit the Revenue.
 	static long roundWorstCase(double val, boolean isBuy) {
-		if (!isBuy) {
-			return (long) Math.ceil(val);
-		} else {
-			return (long) Math.floor(val);
-		}
+		return isBuy ? (long) Math.floor(val) : (long) Math.ceil(val);
 	}
 }

@@ -15,6 +15,20 @@ Then run the shaded JAR, passing the path to file via `--f` flag. E.g.:
 java -jar target/ireland-cgt-calculator-0.0.1-SNAPSHOT-shaded.jar --f="Transactions.csv"
 ```
 
+Registered stock splits and ISIN migrations can be supplied with `--corporate-actions`:
+
+```csv
+effectiveDate,oldIsin,newIsin,ratio
+2026-05-11,GB0003466074,GB00BS88V647,4
+```
+
+Dates use `yyyy-MM-dd`; `ratio` is the number of new shares for each old share. The registry is authoritative. Matching DeGiro book-out/book-in rows on that date are validated and removed from trade processing. The action is applied even if those rows are absent. Without the flag, transactions are processed as before.
+
+```sh
+java -jar target/ireland-cgt-calculator-0.0.1-SNAPSHOT-shaded.jar \
+  --f="Transactions.csv" --corporate-actions="CorporateActions.csv"
+```
+
 # Tax Calculator
 
 

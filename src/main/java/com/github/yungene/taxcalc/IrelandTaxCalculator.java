@@ -22,11 +22,16 @@ public class IrelandTaxCalculator implements Callable<Integer> {
 	@Option(names = "--fifo-four-week-rule", description = "Match buys within the 4-week window FIFO instead of LIFO.")
 	private boolean fifoFourWeekRule;
 
+	@Option(names = "--corporate-actions", description = "Optional CSV of registered stock splits and ISIN migrations.")
+	private File corporateActionsFile;
+
 	@Override
 	public Integer call() throws Exception {
 		var txsParser = new TransactionsParser();
-		List<Transaction> txs = txsParser.parseFile(this.transactionsFile);
-		var taxEngine = new TaxEngine(txs, this.fifoFourWeekRule);
+		CorporateActionRegistry registry = this.corporateActionsFile == null
+				? CorporateActionRegistry.empty() : CorporateActionRegistry.load(this.corporateActionsFile);
+		List<Transaction> txs = txsParser.parseFile(this.transactionsFile, registry);
+		var taxEngine = new TaxEngine(txs, registry, this.fifoFourWeekRule);
 		taxEngine.calculateTaxFull();
 		for (var report : taxEngine.reports.values()) {
 			System.out.println(report.prettyPrint());

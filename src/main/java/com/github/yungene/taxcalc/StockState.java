@@ -1,6 +1,7 @@
 package com.github.yungene.taxcalc;
 
 import java.time.temporal.ChronoUnit;
+import java.time.LocalDateTime;
 import java.util.Deque;
 import java.util.LinkedList;
 
@@ -46,6 +47,15 @@ public class StockState {
 		while (!this.fourWeeksBuys.isEmpty()
 				&& this.fourWeeksBuys.getFirst().getDatetime().isBefore(fwThreshold)) {
 			this.oldBuys.addLast(this.fourWeeksBuys.removeFirst());
+		}
+	}
+
+	void applySplit(CorporateAction action) {
+		for (Deque<Transaction> queue : new Deque[] { futureBuys, futureBuysFourWeeksRule, fourWeeksBuys, oldBuys }) {
+			for (Transaction tx : queue) {
+				// Buys after the effective date already use post-split share units.
+				if (tx.getDatetime().isBefore(action.effectiveDate.atStartOfDay())) tx.applySplit(action);
+			}
 		}
 	}
 }
