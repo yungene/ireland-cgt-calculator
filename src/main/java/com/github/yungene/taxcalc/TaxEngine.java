@@ -1,5 +1,7 @@
 package com.github.yungene.taxcalc;
 
+import java.math.BigInteger;
+import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -14,9 +16,10 @@ public class TaxEngine {
 
 	List<Transaction> transactions;
 	Map<Integer, TaxReport> reports;
-	// When true, match fourWeeksBuys oldest-first. Default is LIFO (newest-first).
+	// For cost basis, use FIFO for recent purchases when true. Otherwise use LIFO for those lots.
 	final boolean fifoFourWeekRule;
 	private final CorporateActionRegistry corporateActions;
+	private RuntimeException calculationFailure;
 
 	// TODO: consolidate ctors
 	public TaxEngine(List<Transaction> transactions) {
@@ -32,7 +35,11 @@ public class TaxEngine {
 	}
 
 	public TaxEngine(List<Transaction> transactions, CorporateActionRegistry corporateActions, boolean fifoFourWeekRule) {
-		this.transactions = new ArrayList<>(transactions);
+		// Each calculation owns the lots it adjusts for splits.
+		this.transactions = new ArrayList<>(transactions.size());
+		for (Transaction transaction : transactions) {
+			this.transactions.add(transaction.copyWithNewQuantity(transaction.getQuantity()));
+		}
 		this.corporateActions = corporateActions;
 		this.fifoFourWeekRule = fifoFourWeekRule;
 		// Sort by datetime, or inverse seqNum for tie-breaker.
@@ -47,23 +54,43 @@ public class TaxEngine {
 		this.reports = new HashMap<>();
 	}
 
+	/** Publishes the annual reports after every trade and corporate action has been processed successfully. */
 	void calculateTaxFull() {
+		if (calculationFailure != null) throw calculationFailure;
 		if (!reports.isEmpty()) {
 			System.out.println("Already processed. Return without reprocess.");
 			return;
 		}
+		try {
+			reports.putAll(calculateReports());
+		} catch (RuntimeException e) {
+			// Splits may already have adjusted this engine's working lots.
+			calculationFailure = e;
+			throw e;
+		}
+	}
 
-		// Calculate assetIds. We take the oldest ISIN to be the canonical assert ID.
-		Map<String, String> isinToAssetId = getIsinToAssetIdMap();
+	private Map<Integer, TaxReport> calculateReports() {
+		Map<Integer, TaxReport> pendingReports = new HashMap<>();
 		List<CorporateAction> actions = corporateActions.getActions();
 		actions.sort((a, b) -> a.effectiveDate.compareTo(b.effectiveDate));
+		Map<String, String> isinToAssetId = getIsinToAssetIdMap(actions);
 
+		// Load purchases up front so a loss sale can look ahead for buybacks of the same asset.
 		Map<String, StockState> stockStates = new HashMap<>();
 		for (var tx : this.transactions) {
 			String isin = resolveIsin(isinToAssetId, tx.getStock().getIsin());
-			stockStates.putIfAbsent(isin, new StockState(isin));
+			StockState state = stockStates.computeIfAbsent(isin, StockState::new);
 			if (tx.isBuy()) {
-				stockStates.get(isin).futureBuys.addLast(tx);
+				state.addFutureBuy(tx);
+			}
+		}
+
+		// The buyback check uses these dates to detect a change in share units between trades.
+		for (CorporateAction action : actions) {
+			if (!action.ratio.numerator.equals(action.ratio.denominator)) {
+				String assetId = resolveIsin(isinToAssetId, action.oldIsin);
+				stockStates.computeIfAbsent(assetId, StockState::new).addShareCountChange(action.effectiveDate);
 			}
 		}
 
@@ -71,6 +98,7 @@ public class TaxEngine {
 		int actionIndex = 0;
 		while (!txDeque.isEmpty() || actionIndex < actions.size()) {
 			CorporateAction nextAction = actionIndex < actions.size() ? actions.get(actionIndex) : null;
+			// A split takes effect at midnight, so trades on that date already use the new share count.
 			if (nextAction != null && (txDeque.isEmpty()
 					|| !txDeque.getFirst().getDatetime().isBefore(nextAction.effectiveDate.atStartOfDay()))) {
 				CorporateAction action = nextAction;
@@ -78,95 +106,117 @@ public class TaxEngine {
 				String assetId = resolveIsin(isinToAssetId, action.oldIsin);
 				StockState state = stockStates.computeIfAbsent(assetId, id -> new StockState(id));
 				state.applySplit(action);
-				System.out.println("Applied registered split: " + action.oldIsin + " -> " + action.newIsin + " (" + action.ratio + ":1) on " + action.effectiveDate);
+				System.out.println("Applied registered split: " + action.oldIsin + " -> " + action.newIsin
+						+ " (" + action.ratio + ") on " + action.effectiveDate);
 				continue;
 			}
 			var tx = txDeque.removeFirst();
 			int txYear = tx.getDatetime().getYear();
-			this.reports.putIfAbsent(txYear, new TaxReport(txYear));
+			TaxReport report = pendingReports.computeIfAbsent(txYear, TaxReport::new);
 
 			var isin = resolveIsin(isinToAssetId, tx.getStock().getIsin());
 			var stockState = stockStates.get(isin);
-			if (tx.isBuy()) {
-				stockState.syncQueues(tx);
-			} else {
-				// Sell, so we do the matching
-				var sellReport = new SellReport(tx.getStock(), tx);
-
-				// first, we re-adjust our buy queues
-				stockState.syncQueues(tx);
-
-				int toMatch = tx.getQuantity();
-				var futureThreshold = tx.getDatetime().truncatedTo(ChronoUnit.DAYS)
-						.plusDays(TaxEngine.FOUR_WEEK_RULE_DAYS + 1);
-				if (toMatch > 0 && !stockState.futureBuys.isEmpty()
-						&& stockState.futureBuys.getFirst().getDatetime().isBefore(futureThreshold)) {
-					sellReport.fourWeekRuleApplied |= true;
-					sellReport.buyWithinFourWeeksAfterSell |= true;
-					var sbPair = this.matchBuyAndSell(tx, stockState.futureBuys, txDeque, true);
-					tx = sbPair[0];
-					stockState.futureBuysFourWeeksRule.addLast(sbPair[1]);
-				}
-
-				// match sell with buys
-				// try within 4 weeks first
-				int toSell = tx.getQuantity();
-				var fwThreshold = tx.getDatetime().truncatedTo(ChronoUnit.DAYS)
-						.minusDays(TaxEngine.FOUR_WEEK_RULE_DAYS);
-				if (toSell > 0 && !stockState.fourWeeksBuys.isEmpty()
-						&& stockState.fourWeeksBuys.getFirst().getDatetime().isAfter(fwThreshold)) {
-					sellReport.fourWeekRuleApplied |= true;
-					sellReport.sellWithinFourWeeksAfterBuy |= true;
-					var sbPair = this.matchBuyAndSell(tx, stockState.fourWeeksBuys, txDeque, this.fifoFourWeekRule);
-					tx = sbPair[0];
-					sellReport.setBuyTransaction(sbPair[1]);
-				} else if (toSell > 0 && !stockState.oldBuys.isEmpty()) {
-					var sbPair = this.matchBuyAndSell(tx, stockState.oldBuys, txDeque, true);
-					tx = sbPair[0];
-					sellReport.setBuyTransaction(sbPair[1]);
-				} else {
-					throw new RuntimeException(String
-							.format("Was not able to find enough buys to cover the sell. %s, %s", tx, sellReport));
-				}
-				sellReport.sellTrasaction = tx;
-				this.reports.get(txYear).sales.add(sellReport);
+			stockState.syncQueues(tx);
+			if (tx.isSell()) {
+				recordSale(tx, stockState, report);
 			}
 		}
 
-		for (var report : this.reports.values()) {
+		for (var report : pendingReports.values()) {
 			report.calculateGains();
 		}
+		return pendingReports;
 	}
 
-	private Transaction[] matchBuyAndSell(Transaction sellTx, Deque<Transaction> buyDeque, Deque<Transaction> txDeque,
-			boolean fifo) {
-		int toSell = sellTx.getQuantity();
-		var buyTx = fifo ? buyDeque.removeFirst() : buyDeque.removeLast();
-		Transaction matchedBuyTx = buyTx;
-		if (buyTx.getQuantity() > toSell) {
-			// we need to split the buy tx into 2
-			matchedBuyTx = buyTx.copyWithNewQuantity(toSell);
-			var remTx = buyTx.copyWithNewQuantity(buyTx.getQuantity() - toSell);
-			// Put the leftover lot back on the same end it was taken from.
-			if (fifo) {
-				buyDeque.addFirst(remTx);
-			} else {
-				buyDeque.addLast(remTx);
+	/** Matches a sale to earlier purchases for cost basis, then checks later purchases for loss restrictions. */
+	private void recordSale(Transaction sale, StockState state, TaxReport report) {
+		List<SellReport> matchedLots = new ArrayList<>();
+		BigInteger netGain = BigInteger.ZERO;
+		int quantity = sale.getQuantity();
+		while (quantity > 0) {
+			// Use purchases from the preceding four weeks first, then use FIFO for older lots.
+			boolean recentBuy = !state.fourWeeksBuys.isEmpty();
+			Deque<Transaction> buyLots = recentBuy ? state.fourWeeksBuys : state.oldBuys;
+			if (buyLots.isEmpty()) {
+				throw new IllegalStateException("Was not able to find enough buys to cover the sell. " + sale);
 			}
-		} else if (buyTx.getQuantity() < toSell) {
-			txDeque.addFirst(sellTx.copyWithNewQuantity(toSell - buyTx.getQuantity()));
-			sellTx = sellTx.copyWithNewQuantity(buyTx.getQuantity());
+			boolean fifo = !recentBuy || fifoFourWeekRule;
+			Transaction buy = fifo ? buyLots.getFirst() : buyLots.getLast();
+			int matchedQuantity = Math.min(quantity, buy.getQuantity());
+			Transaction matched = takeBuy(buyLots, matchedQuantity, fifo);
+			if (matchedQuantity == 0) continue;
+			SellReport portion = salePortion(sale, matched, recentBuy, false);
+			matchedLots.add(portion);
+			netGain = netGain.add(BigInteger.valueOf(portion.getNetGains()));
+			quantity -= matchedQuantity;
 		}
-		// TODO: make this a class
-		return new Transaction[] { sellTx, matchedBuyTx };
+		// A sale with no overall loss leaves its potential buybacks available for other sales.
+		if (netGain.signum() >= 0) {
+			report.sales.addAll(matchedLots);
+			return;
+		}
+
+		// Use the start of day 29 as the exclusive deadline so all of day 28 counts.
+		LocalDateTime deadline = sale.getDatetime().truncatedTo(ChronoUnit.DAYS).plusDays(FOUR_WEEK_RULE_DAYS + 1);
+		// Allocate eligible buybacks to loss-making portions in the order we matched the original lots.
+		for (SellReport lot : matchedLots) {
+			Transaction matched = lot.getBuyTransaction();
+			if (lot.getNetGains() >= 0) {
+				report.sales.add(lot);
+				continue;
+			}
+			boolean recentBuy = lot.sellWithinFourWeeksAfterBuy;
+			while (matched.getQuantity() > 0) {
+				int reacquired = state.reserveReacquisition(sale, matched.getQuantity(), deadline);
+				if (reacquired == 0) {
+					// The remaining shares keep any restriction from a purchase before the sale.
+					report.sales.add(matched == lot.getBuyTransaction() ? lot : salePortion(sale, matched, recentBuy, false));
+					break;
+				}
+				// Split the original cost-basis lot at the covered quantity. The new buy only determines coverage.
+				Transaction portion = matched.copyWithNewQuantity(reacquired);
+				// Add the portion of loss-making sale that has a matching buyback with reacquired set to true, so we
+				// know to not use the loss for offsetting.
+				report.sales.add(salePortion(sale, portion, recentBuy, true));
+				matched = matched.remainingBuyLot(portion);
+			}
+		}
 	}
 
-	// Calculate assetIds. We take the oldest ISIN to be the canonical assert ID.
-	private Map<String, String> getIsinToAssetIdMap() {
+	private static SellReport salePortion(Transaction sale, Transaction matched, boolean recentBuy,
+			boolean reacquired) {
+		SellReport saleReport = new SellReport(sale.getStock(), sale);
+		saleReport.buyWithinFourWeeksAfterSell = reacquired;
+		saleReport.sellWithinFourWeeksAfterBuy = recentBuy;
+		// SellReport counts a loss on a restricted portion as zero in the annual taxable total.
+		saleReport.fourWeekRuleApplied = reacquired || recentBuy;
+		int quantity = matched.getQuantity();
+		saleReport.sellTrasaction = quantity == sale.getQuantity() ? sale : sale.copyWithNewQuantity(quantity);
+		saleReport.setBuyTransaction(matched);
+		return saleReport;
+	}
+
+	/** Takes the matched shares and returns any unsold shares to the same end of the queue. */
+	private static Transaction takeBuy(Deque<Transaction> buyLots, int quantity, boolean fifo) {
+		Transaction buy = fifo ? buyLots.removeFirst() : buyLots.removeLast();
+		if (quantity < buy.getQuantity()) {
+			Transaction matched = buy.copyWithNewQuantity(quantity);
+			Transaction remainder = buy.remainingBuyLot(matched);
+			if (fifo) {
+				buyLots.addFirst(remainder);
+			} else {
+				buyLots.addLast(remainder);
+			}
+			return matched;
+		}
+		return buy;
+	}
+
+	// The oldest ISIN in each migration chain identifies the asset.
+	private static Map<String, String> getIsinToAssetIdMap(List<CorporateAction> actions) {
 		Map<String, String> isinToAssetId = new HashMap<>();
-		List<CorporateAction> actions = corporateActions.getActions();
-		actions.sort((a, b) -> a.effectiveDate.compareTo(b.effectiveDate));
 		for (CorporateAction action : actions) {
+			if (!action.changesIsin()) continue;
 			String canonical = resolveIsin(isinToAssetId, action.oldIsin);
 			String priorNewCanonical = resolveIsin(isinToAssetId, action.newIsin);
 			if (!priorNewCanonical.equals(action.newIsin) && !priorNewCanonical.equals(canonical)) {

@@ -1,5 +1,7 @@
 package com.github.yungene.taxcalc;
 
+import java.math.BigInteger;
+
 public class SellReport {
 	// Report is associated with a single stock type
 	Stock stock;
@@ -36,7 +38,9 @@ public class SellReport {
 	}
 
 	private long calculateNetGains() {
-		this.netGains = this.buyTransaction.getQuantity() * (this.originalSellTransaction.getEuroTotalPrice() - this.buyTransaction.getEuroTotalPrice());;
+		BigInteger proceeds = BigInteger.valueOf(originalSellTransaction.getEuroTotalPrice())
+				.multiply(BigInteger.valueOf(buyTransaction.getQuantity()));
+		this.netGains = proceeds.subtract(buyTransaction.getTotalBasis()).longValueExact();
 		return this.netGains;
 	}
 
@@ -54,6 +58,10 @@ public class SellReport {
 	public void setBuyTransaction(Transaction buyTx) {
 		this.buyTransaction = buyTx;
 		this.calculateNetGains();
+	}
+
+	Transaction getBuyTransaction() {
+		return buyTransaction;
 	}
 
 	@Override

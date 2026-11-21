@@ -6,6 +6,7 @@ import java.io.FileReader;
 import java.io.IOException;
 import java.io.Reader;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -134,8 +135,14 @@ class TransactionsParser {
 			List<DegiroRow> incomingRows = new ArrayList<>();
 			for (DegiroRow row : rows) {
 				if (!row.isBookkeepingAt(action.effectiveDate)) continue;
-				if (row.isin.equals(action.oldIsin)) outgoingRows.add(row);
-				if (row.isin.equals(action.newIsin)) incomingRows.add(row);
+				if (action.changesIsin()) {
+					if (row.isin.equals(action.oldIsin)) outgoingRows.add(row);
+					if (row.isin.equals(action.newIsin)) incomingRows.add(row);
+				} else if (row.isin.equals(action.oldIsin) && row.orderId.trim().isEmpty()) {
+					// Both legs share an ISIN. The sign identifies the leg.
+					if (row.signedQuantity <= 0) outgoingRows.add(row);
+					else incomingRows.add(row);
+				}
 			}
 			if (outgoingRows.isEmpty() && incomingRows.isEmpty()) continue;
 			if (outgoingRows.size() != 1 || incomingRows.size() != 1) {
@@ -153,16 +160,20 @@ class TransactionsParser {
 	}
 
 	private void validateCorporateActionPair(CorporateAction action, DegiroRow outgoing, DegiroRow incoming) {
-		BigDecimal quantityRatio = BigDecimal.valueOf(Math.abs((long) incoming.signedQuantity))
-				.divide(BigDecimal.valueOf(Math.abs((long) outgoing.signedQuantity)), 12, RoundingMode.HALF_UP);
-		BigDecimal expectedRatio = BigDecimal.valueOf(action.ratio);
-		boolean valid = outgoing.signedQuantity < 0 && incoming.signedQuantity > 0
-				&& quantityRatio.subtract(expectedRatio).abs().compareTo(new BigDecimal("0.000001")) <= 0
-				&& outgoing.totalValueEur.add(incoming.totalValueEur).abs().compareTo(new BigDecimal("0.05")) < 0
-				&& outgoing.productName.equals(incoming.productName);
-		if (!valid) {
-			throw new IllegalArgumentException("DeGiro rows do not match registered corporate action "
-					+ action.oldIsin + " -> " + action.newIsin + " on " + action.effectiveDate);
+		String mismatch = "DeGiro rows do not match registered corporate action "
+				+ action.oldIsin + " -> " + action.newIsin + " on " + action.effectiveDate;
+		if (outgoing.signedQuantity >= 0 || incoming.signedQuantity <= 0) {
+			throw new IllegalArgumentException(mismatch + ". Expected a negative book-out and a positive book-in.");
+		}
+		BigInteger scaledOutgoing = BigInteger.valueOf(-(long) outgoing.signedQuantity).multiply(action.ratio.numerator);
+		BigInteger scaledIncoming = BigInteger.valueOf(incoming.signedQuantity).multiply(action.ratio.denominator);
+		if (!scaledOutgoing.equals(scaledIncoming)) {
+			throw new IllegalArgumentException(mismatch + ". Share quantities " + outgoing.signedQuantity + " and "
+					+ incoming.signedQuantity + " must match the ratio " + action.ratio + " exactly.");
+		}
+		if (outgoing.totalValueEur.add(incoming.totalValueEur).abs().compareTo(new BigDecimal("0.05")) >= 0
+				|| !outgoing.productName.equals(incoming.productName)) {
+			throw new IllegalArgumentException(mismatch + ". Expected matching product names and EUR totals that offset.");
 		}
 	}
 

@@ -2,15 +2,20 @@ package com.github.yungene.taxcalc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.io.StringReader;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.List;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 
 public class TransactionsParserTest {
@@ -18,6 +23,9 @@ public class TransactionsParserTest {
 	final static String csvHeader = "Date,Time,Product,ISIN,Reference exchange,Venue,Quantity,Price,,Local value,,Value EUR,Exchange rate,AutoFX Fee,Transaction and/or third party fees EUR,Total EUR,Order ID,";
 
 	String newLineSep;
+
+	@TempDir
+	Path tempDir;
 	
 	@BeforeEach
 	public void setUp() {
@@ -181,5 +189,200 @@ public class TransactionsParserTest {
 		assertEquals(2, txsOut.size());
 		assertEquals(outgoing, txsOut.get(0));
 		assertEquals(incoming, txsOut.get(1));
+	}
+
+	@Test
+	public void testRegisteredSplitRowsAreRemovedAndRemainingTradesAreMatched() throws Exception {
+		Path registryFile = Files.createTempFile("actions", ".csv");
+		Files.write(registryFile, List.of("effectiveDate,oldIsin,newIsin,newShares,oldShares",
+				"2026-05-11,GB0003466074,GB00BS88V647,4,1"));
+		CorporateActionRegistry registry = CorporateActionRegistry.load(registryFile.toFile());
+		String rows = String.join(newLineSep, csvHeader,
+				"01-07-2026,12:00,F&C INVESTMENT TRUST PLC,GB00BS88V647,LSE,MESI,-100,3,EUR,300,EUR,300,,0,,300,sale,",
+				"11-05-2026,00:00,F&C INVESTMENT TRUST PLC,GB00BS88V647,LSE,,320,329.5,GBX,-105440,GBX,-1216.14,86.7002,0,,-1216.14,,",
+				"11-05-2026,00:00,F&C INVESTMENT TRUST PLC,GB0003466074,LSE,,-80,1318,GBX,105440,GBX,1216.14,86.7002,0,,1216.14,,",
+				"01-04-2026,12:00,F&C INVESTMENT TRUST PLC,GB0003466074,LSE,MESI,80,10,EUR,-800,EUR,-800,,0,,-800,purchase,");
+		List<Transaction> trades = new TransactionsParser().parseCsv(new StringReader(rows), registry);
+		assertEquals(2, trades.size());
+		assertEquals("sale", trades.get(0).getOrderId());
+		assertEquals("purchase", trades.get(1).getOrderId());
+
+		TaxEngine engine = new TaxEngine(trades, registry);
+		engine.calculateTaxFull();
+		TaxReport report = engine.reports.get(2026);
+		assertEquals(1, report.sales.size());
+		assertEquals(100, report.sales.get(0).sellTrasaction.getQuantity());
+		assertEquals(Transaction.euroToMil(50, 0), report.getTaxableNetGains());
+	}
+
+	@Test
+	public void testRegisteredSplitRejectsInconsistentBookkeepingPair() throws Exception {
+		Path registryFile = Files.createTempFile("actions", ".csv");
+		Files.write(registryFile, List.of("effectiveDate,oldIsin,newIsin,newShares,oldShares",
+				"2026-05-11,GB0003466074,GB00BS88V647,4,1"));
+		CorporateActionRegistry registry = CorporateActionRegistry.load(registryFile.toFile());
+		String rows = String.join(newLineSep, csvHeader,
+				"11-05-2026,00:00,F&C INVESTMENT TRUST PLC,GB00BS88V647,LSE,,300,329.5,GBX,-105440,GBX,-1216.14,86.7002,0,,-1216.14,,",
+				"11-05-2026,00:00,F&C INVESTMENT TRUST PLC,GB0003466074,LSE,,-80,1318,GBX,105440,GBX,1216.14,86.7002,0,,1216.14,,");
+		assertThrows(IllegalArgumentException.class,
+				() -> new TransactionsParser().parseCsv(new StringReader(rows), registry));
+	}
+
+	@Test
+	void inPlaceSplitRemovesBothBookkeepingLegsAndKeepsAMidnightTrade() throws IOException {
+		CorporateActionRegistry registry = inPlaceSplitRegistry();
+		String rows = String.join(newLineSep, csvHeader,
+				"01-07-2026,12:00,EXAMPLE,US1234567890,NSY,SOHO,-5,3,EUR,15,EUR,15,,0,,15,sale,",
+				"11-05-2026,00:00,EXAMPLE,US1234567890,NSY,,4,2.5,EUR,-10,EUR,-10,,0,,-10,,",
+				"11-05-2026,00:00,EXAMPLE,US1234567890,NSY,SOHO,1,3,EUR,-3,EUR,-3,,0,,-3,midnight-buy,",
+				"11-05-2026,00:00,EXAMPLE,US1234567890,NSY,,-1,10,EUR,10,EUR,10,,0,,10,,",
+				"01-04-2026,12:00,EXAMPLE,US1234567890,NSY,SOHO,1,10,EUR,-10,EUR,-10,,0,,-10,purchase,");
+		List<Transaction> trades = new TransactionsParser().parseCsv(new StringReader(rows), registry);
+
+		assertEquals(3, trades.size());
+		assertEquals("midnight-buy", trades.get(1).getOrderId());
+		TaxEngine engine = new TaxEngine(trades, registry);
+		engine.calculateTaxFull();
+		assertEquals(1, trades.get(1).getQuantity());
+		assertEquals(Transaction.euroToMil(2, 0), engine.reports.get(2026).getTaxableNetGains());
+	}
+
+	@Test
+	void inPlaceSplitRejectsUnpairedOrMismatchedBookkeepingRows() throws IOException {
+		CorporateActionRegistry registry = inPlaceSplitRegistry();
+		String outgoing = "11-05-2026,00:00,EXAMPLE,US1234567890,NSY,,-1,10,EUR,10,EUR,10,,0,,10,,";
+		String wrongIncoming = "11-05-2026,00:00,EXAMPLE,US1234567890,NSY,,3,3.333,EUR,-10,EUR,-10,,0,,-10,,";
+		String incomplete = String.join(newLineSep, csvHeader, outgoing);
+		String mismatched = String.join(newLineSep, csvHeader, outgoing, wrongIncoming);
+
+		IllegalArgumentException incompleteError = assertThrows(IllegalArgumentException.class,
+				() -> new TransactionsParser().parseCsv(new StringReader(incomplete), registry));
+		assertTrue(incompleteError.getMessage().contains("Incomplete or duplicate DeGiro rows"));
+		IllegalArgumentException mismatchError = assertThrows(IllegalArgumentException.class,
+				() -> new TransactionsParser().parseCsv(new StringReader(mismatched), registry));
+		assertTrue(mismatchError.getMessage().contains("do not match registered corporate action"));
+	}
+
+	@Test
+	public void testRegisteredSplitRejectsMissingBookkeepingRow() throws Exception {
+		Path registryFile = Files.createTempFile("actions", ".csv");
+		Files.write(registryFile, List.of("effectiveDate,oldIsin,newIsin,newShares,oldShares",
+				"2026-05-11,GB0003466074,GB00BS88V647,4,1"));
+		CorporateActionRegistry registry = CorporateActionRegistry.load(registryFile.toFile());
+		String rows = String.join(newLineSep, csvHeader,
+				"11-05-2026,00:00,F&C INVESTMENT TRUST PLC,GB0003466074,LSE,,-80,1318,GBX,105440,GBX,1216.14,86.7002,0,,1216.14,,");
+		assertThrows(IllegalArgumentException.class,
+				() -> new TransactionsParser().parseCsv(new StringReader(rows), registry));
+	}
+
+	@Test
+	public void testRegisteredSplitRejectsDuplicateBookkeepingRows() throws Exception {
+		Path registryFile = Files.createTempFile("actions", ".csv");
+		Files.write(registryFile, List.of("effectiveDate,oldIsin,newIsin,newShares,oldShares",
+				"2026-05-11,GB0003466074,GB00BS88V647,4,1"));
+		CorporateActionRegistry registry = CorporateActionRegistry.load(registryFile.toFile());
+		String rows = String.join(newLineSep, csvHeader,
+				"11-05-2026,00:00,F&C INVESTMENT TRUST PLC,GB0003466074,LSE,,-80,1318,GBX,105440,GBX,1216.14,86.7002,0,,1216.14,,",
+				"11-05-2026,00:00,F&C INVESTMENT TRUST PLC,GB0003466074,LSE,,-80,1318,GBX,105440,GBX,1216.14,86.7002,0,,1216.14,,",
+				"11-05-2026,00:00,F&C INVESTMENT TRUST PLC,GB00BS88V647,LSE,,320,329.5,GBX,-105440,GBX,-1216.14,86.7002,0,,-1216.14,,");
+		assertThrows(IllegalArgumentException.class,
+				() -> new TransactionsParser().parseCsv(new StringReader(rows), registry));
+	}
+
+	@Test
+	void registeredSplitRejectsAnIncomingLegWithWrongDateOrTime() throws IOException {
+		CorporateActionRegistry registry = splitRegistry();
+		for (String dateTime : List.of("12-05-2026,00:00", "11-05-2026,00:01")) {
+			IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+					() -> parseSplitPair(registry, dateTime, "-1216.14", -80, 320), dateTime);
+			assertTrue(error.getMessage().contains("Incomplete or duplicate DeGiro rows"), dateTime);
+		}
+	}
+
+	@Test
+	void registeredSplitKeepsBothRowsWhenNeitherTimestampMatches() throws IOException {
+		CorporateActionRegistry registry = splitRegistry();
+		for (String timestamp : List.of("12-05-2026,00:00", "11-05-2026,00:01")) {
+			List<Transaction> trades = parseSplitPair(registry, timestamp, timestamp, "-1216.14", -80, 320);
+			assertEquals(2, trades.size(), timestamp);
+			assertTrue(trades.get(0).isSell(), timestamp);
+			assertEquals(80, trades.get(0).getQuantity(), timestamp);
+			assertTrue(trades.get(1).isBuy(), timestamp);
+			assertEquals(320, trades.get(1).getQuantity(), timestamp);
+		}
+	}
+
+	@Test
+	void registeredSplitCashDifferenceMustBeBelowFiveCents() throws IOException {
+		CorporateActionRegistry registry = splitRegistry();
+		assertTrue(parseSplitPair(registry, "11-05-2026,00:00", "-1216.10", -80, 320).isEmpty());
+		assertTrue(parseSplitPair(registry, "11-05-2026,00:00", "-1216.18", -80, 320).isEmpty());
+
+		for (String total : List.of("-1216.09", "-1216.19", "-1216.08")) {
+			IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+					() -> parseSplitPair(registry, "11-05-2026,00:00", total, -80, 320), total);
+			assertTrue(error.getMessage().contains("do not match registered corporate action"), total);
+		}
+	}
+
+	@Test
+	void registeredSplitRejectsZeroQuantityOnEitherLeg() throws IOException {
+		CorporateActionRegistry registry = splitRegistry();
+		IllegalArgumentException outgoingError = assertThrows(IllegalArgumentException.class,
+				() -> parseSplitPair(registry, "11-05-2026,00:00", "-1216.14", 0, 320));
+		IllegalArgumentException incomingError = assertThrows(IllegalArgumentException.class,
+				() -> parseSplitPair(registry, "11-05-2026,00:00", "-1216.14", -80, 0));
+		assertTrue(outgoingError.getMessage().contains("do not match registered corporate action"));
+		assertTrue(incomingError.getMessage().contains("do not match registered corporate action"));
+	}
+
+	@Test
+	void exactShareCountsRejectAOneShareBookkeepingMismatch() throws IOException {
+		CorporateActionRegistry registry = splitRegistry();
+		assertTrue(parseSplitPair(registry, "11-05-2026,00:00", "-1216.14", -1_000_000, 4_000_000).isEmpty());
+
+		IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+				() -> parseSplitPair(registry, "11-05-2026,00:00", "-1216.14", -1_000_000, 3_999_999));
+		assertTrue(error.getMessage().contains("Share quantities -1000000 and 3999999 must match the ratio 4:1 exactly"));
+	}
+
+	@Test
+	void exactShareCountsValidateAOneForThreeBookkeepingPair() throws IOException {
+		CorporateActionRegistry registry = splitRegistry(1, 3);
+		assertTrue(parseSplitPair(registry, "11-05-2026,00:00", "-1216.14", -3, 1).isEmpty());
+	}
+
+	private CorporateActionRegistry splitRegistry() throws IOException {
+		return splitRegistry(4, 1);
+	}
+
+	private CorporateActionRegistry splitRegistry(int newShares, int oldShares) throws IOException {
+		Path file = tempDir.resolve("actions.csv");
+		Files.write(file, List.of("effectiveDate,oldIsin,newIsin,newShares,oldShares",
+				"2026-05-11,GB0003466074,GB00BS88V647," + newShares + "," + oldShares));
+		return CorporateActionRegistry.load(file.toFile());
+	}
+
+	private CorporateActionRegistry inPlaceSplitRegistry() throws IOException {
+		Path file = tempDir.resolve("in-place-actions.csv");
+		Files.write(file, List.of("effectiveDate,oldIsin,newIsin,newShares,oldShares",
+				"2026-05-11,US1234567890,US1234567890,4,1"));
+		return CorporateActionRegistry.load(file.toFile());
+	}
+
+	private List<Transaction> parseSplitPair(CorporateActionRegistry registry, String incomingDateTime,
+			String incomingTotal, int outgoingQuantity, int incomingQuantity) throws IOException {
+		return parseSplitPair(registry, "11-05-2026,00:00", incomingDateTime, incomingTotal,
+				outgoingQuantity, incomingQuantity);
+	}
+
+	private List<Transaction> parseSplitPair(CorporateActionRegistry registry, String outgoingDateTime,
+			String incomingDateTime, String incomingTotal, int outgoingQuantity, int incomingQuantity) throws IOException {
+		String rows = String.join(newLineSep, csvHeader,
+				outgoingDateTime + ",F&C INVESTMENT TRUST PLC,GB0003466074,LSE,," + outgoingQuantity
+						+ ",1318,GBX,105440,GBX,1216.14,86.7002,0,,1216.14,,",
+				incomingDateTime + ",F&C INVESTMENT TRUST PLC,GB00BS88V647,LSE,," + incomingQuantity
+						+ ",329.5,GBX,-105440,GBX,-1216.14,86.7002,0,," + incomingTotal + ",,");
+		return new TransactionsParser().parseCsv(new StringReader(rows), registry);
 	}
 }

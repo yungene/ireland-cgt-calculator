@@ -7,7 +7,7 @@ final class StockSplitAdjustment {
     final LocalDate effectiveDate;
     final String oldIsin;
     final String newIsin;
-    final double ratio;
+    final SplitRatio ratio;
     final int quantityBefore;
     final int quantityAfter;
     final long unitBasisBefore;
@@ -28,7 +28,7 @@ final class StockSplitAdjustment {
     @Override
     public String toString() {
         return "StockSplitAdjustment [effectiveDate=" + effectiveDate + ", " + oldIsin + " -> " + newIsin
-                + ", ratio=" + ratio + ":1, quantity=" + quantityBefore + " -> " + quantityAfter
+                + ", ratio=" + ratio + ", quantity=" + quantityBefore + " -> " + quantityAfter
                 + ", unitBasis=" + Transaction.milToString(unitBasisBefore) + " -> "
                 + Transaction.milToString(unitBasisAfter) + "]";
     }

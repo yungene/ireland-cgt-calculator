@@ -18,11 +18,18 @@ java -jar target/ireland-cgt-calculator-0.0.1-SNAPSHOT-shaded.jar --f="Transacti
 Registered stock splits and ISIN migrations can be supplied with `--corporate-actions`:
 
 ```csv
-effectiveDate,oldIsin,newIsin,ratio
-2026-05-11,GB0003466074,GB00BS88V647,4
+effectiveDate,oldIsin,newIsin,newShares,oldShares
+2026-05-11,GB0003466074,GB00BS88V647,4,1
+2026-06-01,EXAMPLE,EXAMPLE,10,1
 ```
 
-Dates use `yyyy-MM-dd`; `ratio` is the number of new shares for each old share. The registry is authoritative. Matching DeGiro book-out/book-in rows on that date are validated and removed from trade processing. The action is applied even if those rows are absent. Without the flag, transactions are processed as before.
+Dates use `yyyy-MM-dd`. Both share counts must be positive whole numbers. Use `2,3` for two new shares per three old shares, or `11,10` for eleven new shares per ten old shares.
+
+For a split that keeps the ISIN, enter the same value in both ISIN columns. When an ISIN migration also appears in the registry, use the ISIN active on the split date and place the split on a different date from that migration.
+Each step of an ISIN migration chain must have a later effective date than the preceding step.
+
+The registry is authoritative. Matching DeGiro book-out/book-in rows on that date must agree exactly with the registered share ratio to be removed from trade processing. The action is applied even if those rows are absent. Without the flag, transactions are processed as before.
+For a split under the same ISIN, DeGiro bookkeeping legs must have a midnight timestamp and a blank order ID. The negative quantity identifies the book-out and the positive quantity identifies the book-in.
 
 ```sh
 java -jar target/ireland-cgt-calculator-0.0.1-SNAPSHOT-shaded.jar \
@@ -44,7 +51,8 @@ Features:
 - Includes transaction fees in calculations. Add to buy price, subtract from sell price.
 
 Limitations:
-- Does not handle stock splits yet. Need an example to add logic.
+- Registered splits require each open purchase lot to convert to a whole number of shares.
+- Calculation stops if matching a four-week buyback to a loss sale would cross a change in the share count. A 1-for-1 ISIN migration leaves the share count unchanged.
 - Might lose a bit of precision for Degiro inputs. Stock price is calculated as value divided by quantity. Broker fees are evenly spread across all the stocks in a transaction. I try to round the values in such a way to benefit Revenue, not the user. This way, in the worst case we might overpay a few cents.
 - Currency autofx fees not included, but I am not sure if they are to be included in fees for tax purposes.
 
@@ -56,5 +64,5 @@ TODO:
     - Log details of every sale, what it was offset against
 - Output current portfolio at the end of specified tax period.
 - Snapshotting, incremental updates
-- Support stock splits, e.g. detect a split, then insert a dummy split transaction, when engine encounters split, it can go over all the transactions and update quantity+price.
+- Detect stock splits automatically from broker exports.
 

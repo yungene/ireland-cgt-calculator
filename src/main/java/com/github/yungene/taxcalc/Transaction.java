@@ -1,5 +1,6 @@
 package com.github.yungene.taxcalc;
 
+import java.math.BigInteger;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -34,7 +35,7 @@ class Transaction {
 	private Stock stock;
 	private int quantity;
 	private long euroPrice;
-	// total is inclusive of fees
+	// Fee-adjusted price per share.
 	private long euroTotalPrice;
 	// Not unique if we don't use aggregate report. Single order can get executed as
 	// multiple transactions on multiple exchanges.
@@ -44,6 +45,10 @@ class Transaction {
 	// resolution that datetime.
 	private int seqNum;
 	private final List<StockSplitAdjustment> splitAdjustments = new ArrayList<>();
+	// Capture the lot's euro totals at its first split. A split preserves both totals.
+	// When a lot is partially sold, allocate each total between the sold and remaining shares.
+	private BigInteger lotTotalBeforeFees;
+	private BigInteger lotTotalIncludingFees;
 
 	public Transaction(boolean isBuy, LocalDateTime datetime, Stock stock, int quantity, long euroPrice,
 			long euroTotalPrice, String orderId, int seqNum) {
@@ -83,34 +88,75 @@ class Transaction {
 	}
 
 	public void setQuantity(int quantity) {
+		if (quantity < 0) throw new IllegalArgumentException("Quantity must be nonnegative");
+		if (lotTotalIncludingFees != null) {
+			lotTotalBeforeFees = this.quantity == 0 ? amountForShares(euroPrice, quantity)
+					: proportionalAmount(lotTotalBeforeFees, quantity);
+			lotTotalIncludingFees = this.quantity == 0 ? amountForShares(euroTotalPrice, quantity)
+					: proportionalAmount(lotTotalIncludingFees, quantity);
+		}
 		this.quantity = quantity;
 	}
 
 	public long getEuroPrice() {
-		return euroPrice;
+		return unitAmount(lotTotalBeforeFees, euroPrice);
+	}
+
+	/**
+	 * Validates the new share count for one lot before the caller applies the split.
+	 * Lots hold whole shares, so a 3-for-2 split on 5 shares fails because it would leave 7.5 shares.
+	 */
+	int quantityAfterSplit(CorporateAction action) {
+		if (!isBuy) throw new IllegalStateException("Only buy lots can be scaled for a split");
+		BigInteger scaled = BigInteger.valueOf(quantity).multiply(action.ratio.numerator);
+		BigInteger[] shares = scaled.divideAndRemainder(action.ratio.denominator);
+		// TODO: support better splits for uneven scenarios
+		if (shares[1].signum() != 0) {
+			throw new IllegalArgumentException("Split " + action.ratio + " on " + action.effectiveDate
+					+ " produces a fractional share quantity for the " + quantity + "-share lot of " + stock.getIsin());
+		}
+		try {
+			return shares[0].intValueExact();
+		} catch (ArithmeticException e) {
+			throw new IllegalArgumentException("Split produces an oversized share quantity for "
+					+ stock.getIsin(), e);
+		}
 	}
 
 	void applySplit(CorporateAction action) {
-		if (!isBuy) throw new IllegalStateException("Only buy lots can be scaled for a split");
-		double scaled = quantity * action.ratio;
-		if (scaled > Integer.MAX_VALUE || Math.abs(scaled - Math.rint(scaled)) > 0.000001) {
-			throw new IllegalArgumentException("Split produces an unsupported fractional or oversized share quantity for " + stock.getIsin());
-		}
 		int quantityBefore = quantity;
-		long unitBasisBefore = euroTotalPrice;
-		quantity = (int) Math.rint(scaled);
-		euroPrice = Math.round(euroPrice / action.ratio);
-		euroTotalPrice = Math.round(euroTotalPrice / action.ratio);
-		splitAdjustments.add(new StockSplitAdjustment(action, quantityBefore, quantity, unitBasisBefore, euroTotalPrice));
+		int quantityAfter = quantityAfterSplit(action);
+		long unitBasisBefore = getEuroTotalPrice();
+		// Capture the totals from the original share count. Later splits reuse the same totals.
+		if (lotTotalIncludingFees == null) {
+			lotTotalBeforeFees = amountForShares(euroPrice, quantity);
+			lotTotalIncludingFees = getTotalBasis();
+		}
+		quantity = quantityAfter;
+		splitAdjustments.add(new StockSplitAdjustment(action, quantityBefore, quantity, unitBasisBefore,
+				getEuroTotalPrice()));
 	}
 
 	public List<StockSplitAdjustment> getSplitAdjustments() {
 		return Collections.unmodifiableList(splitAdjustments);
 	}
 
-	// This spreads out fees over all the shares.
+	// Fee-adjusted amount per share. Use getTotalBasis() to calculate gains for the lot.
 	public long getEuroTotalPrice() {
-		return this.euroTotalPrice;
+		return unitAmount(lotTotalIncludingFees, euroTotalPrice);
+	}
+
+	private long unitAmount(BigInteger total, long unit) {
+		if (total == null || quantity == 0) return unit;
+		return total.divide(BigInteger.valueOf(quantity)).min(BigInteger.valueOf(Long.MAX_VALUE)).longValue();
+	}
+
+	BigInteger getTotalBasis() {
+		return lotTotalIncludingFees == null ? amountForShares(euroTotalPrice, quantity) : lotTotalIncludingFees;
+	}
+
+	private static BigInteger amountForShares(long unitAmount, int shares) {
+		return BigInteger.valueOf(unitAmount).multiply(BigInteger.valueOf(shares));
 	}
 
 	public int getAbsQuantity() {
@@ -134,10 +180,11 @@ class Transaction {
 	@Override
 	public String toString() {
 		return "Transaction [isBuy=" + isBuy + ", datetime=" + datetime + ", stock=" + stock + ", quantity=" + quantity
-				+ ", euroPrice=" + euroPrice + ", euroTotalPrice=" + euroTotalPrice + ", orderId=" + orderId
+				+ ", euroPrice=" + getEuroPrice() + ", euroTotalPrice=" + getEuroTotalPrice() + ", orderId=" + orderId
 				+ ", seqNum=" + seqNum + ", splitAdjustments=" + splitAdjustments + "]";
 	}
 
+	/** Copies all or part of a trade and allocates a proportional share of any split-adjusted totals. */
 	public Transaction copyWithNewQuantity(int quantity) {
 		if (quantity < 0) {
 			throw new RuntimeException("quantity should be >= 0");
@@ -147,8 +194,27 @@ class Transaction {
 		}
 		Transaction copy = new Transaction(this.isBuy, this.datetime, this.stock, quantity, this.euroPrice,
 				this.euroTotalPrice, this.orderId, this.seqNum);
+		if (lotTotalIncludingFees != null) {
+			copy.lotTotalBeforeFees = proportionalAmount(lotTotalBeforeFees, quantity);
+			copy.lotTotalIncludingFees = proportionalAmount(lotTotalIncludingFees, quantity);
+		}
 		copy.splitAdjustments.addAll(this.splitAdjustments);
 		return copy;
+	}
+
+	Transaction remainingBuyLot(Transaction consumed) {
+		Transaction remainder = copyWithNewQuantity(quantity - consumed.quantity);
+		if (lotTotalIncludingFees != null) {
+			// Subtract the matched totals so any rounding remainder stays with the unsold shares.
+			remainder.lotTotalBeforeFees = lotTotalBeforeFees.subtract(consumed.lotTotalBeforeFees);
+			remainder.lotTotalIncludingFees = lotTotalIncludingFees.subtract(consumed.lotTotalIncludingFees);
+		}
+		return remainder;
+	}
+
+	private BigInteger proportionalAmount(BigInteger amount, int shares) {
+		if (shares == quantity) return amount;
+		return amount.multiply(BigInteger.valueOf(shares)).divide(BigInteger.valueOf(quantity));
 	}
 
 	@Override
@@ -160,15 +226,17 @@ class Transaction {
 		if (getClass() != obj.getClass())
 			return false;
 		Transaction other = (Transaction) obj;
-		return Objects.equals(datetime, other.datetime) && euroPrice == other.euroPrice
-				&& euroTotalPrice == other.euroTotalPrice && isBuy == other.isBuy
+		return Objects.equals(datetime, other.datetime) && getEuroPrice() == other.getEuroPrice()
+				&& getEuroTotalPrice() == other.getEuroTotalPrice()
+				&& getTotalBasis().equals(other.getTotalBasis()) && isBuy == other.isBuy
 				&& Objects.equals(orderId, other.orderId) && quantity == other.quantity && seqNum == other.seqNum
 				&& Objects.equals(stock, other.stock);
 	}
 
 	@Override
 	public int hashCode() {
-		return Objects.hash(datetime, euroPrice, euroTotalPrice, isBuy, orderId, quantity, seqNum, stock);
+		return Objects.hash(datetime, getEuroPrice(), getEuroTotalPrice(), getTotalBasis(), isBuy,
+				orderId, quantity, seqNum, stock);
 	}
 
 }

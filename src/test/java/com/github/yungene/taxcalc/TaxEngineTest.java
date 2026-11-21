@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 public class TaxEngineTest {
@@ -225,6 +226,31 @@ public class TaxEngineTest {
 		// re-acquiring and four week rule we can only use 1000.00 to offset the gains.
 		// So we expect net gains to be 1000.00.
 		assertEquals(1000 * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
+	}
+
+	// TODO: fix this
+	@Test
+	@Disabled("The buyback restricts only the first lot's loss, leaving €25 allowable instead of €15")
+	void partialBuybackRestrictsTheSameFractionOfTheWholeSaleLoss() {
+		Stock stock = new Stock("Example", "ISIN");
+		long tenEuros = Transaction.euroToMil(10, 0);
+		long thirtyEuros = Transaction.euroToMil(30, 0);
+		long fiveEuros = Transaction.euroToMil(5, 0);
+		long threeEuros = Transaction.euroToMil(3, 0);
+		var firstBuy = new Transaction(true, LocalDateTime.of(2023, 11, 1, 12, 0), stock, 1,
+				tenEuros, tenEuros, "first-buy", 3);
+		var secondBuy = new Transaction(true, LocalDateTime.of(2023, 12, 1, 12, 0), stock, 1,
+				thirtyEuros, thirtyEuros, "second-buy", 2);
+		var sale = new Transaction(false, LocalDateTime.of(2024, 1, 9, 12, 0), stock, 2,
+				fiveEuros, fiveEuros, "sale", 1);
+		var buyback = new Transaction(true, LocalDateTime.of(2024, 1, 15, 12, 0), stock, 1,
+				threeEuros, threeEuros, "buyback", 0);
+		var engine = new TaxEngine(List.of(firstBuy, secondBuy, sale, buyback));
+
+		engine.calculateTaxFull();
+
+		// One of two shares was bought back, leaving half of the €30 loss allowable.
+		assertEquals(-Transaction.euroToMil(15, 0), engine.reports.get(2024).getTaxableNetGains());
 	}
 
 	@Test
