@@ -130,12 +130,11 @@ public class TaxEngine {
 
 	/**
 	 * Matches earlier purchase lots to the sale and records each lot's gain or loss.
-	 * Then counts later buybacks and records one additional loss restriction for the whole sale.
+	 * Then counts later buybacks and records one loss restriction for the whole sale.
 	 */
 	private void recordSale(Transaction sale, StockState state, TaxReport report) {
-		// netGain is proceeds minus cost basis and can be negative. earlierRestrictedLoss is nonnegative.
+		// netGain is the signed result of the whole sale before any buyback restriction.
 		BigInteger netGain = BigInteger.ZERO;
-		BigInteger earlierRestrictedLoss = BigInteger.ZERO;
 		int quantity = sale.getQuantity();
 		while (quantity > 0) {
 			// Use purchases from the preceding four weeks first, then use FIFO for older lots.
@@ -149,13 +148,9 @@ public class TaxEngine {
 			int matchedQuantity = Math.min(quantity, buy.getQuantity());
 			Transaction matched = takeBuy(buyLots, matchedQuantity, fifo);
 			if (matchedQuantity == 0) continue;
-			SellReport portion = salePortion(sale, matched, recentBuy);
+			SellReport portion = salePortion(sale, matched);
 			report.sales.add(portion);
-			BigInteger lotGain = BigInteger.valueOf(portion.getNetGains());
-			netGain = netGain.add(lotGain);
-			// A recent lot with a €10 loss contributes €0 for tax. The difference is €0 - (-€10) = €10 restricted.
-			BigInteger lotRestrictedLoss = BigInteger.valueOf(portion.getTaxableNetGains()).subtract(lotGain);
-			earlierRestrictedLoss = earlierRestrictedLoss.add(lotRestrictedLoss);
+			netGain = netGain.add(BigInteger.valueOf(portion.getNetGains()));
 			quantity -= matchedQuantity;
 		}
 		// A sale with no overall loss leaves its potential buybacks available for other sales.
@@ -174,30 +169,16 @@ public class TaxEngine {
 
 		// At this point netGain is negative. Negate it to calculate restrictions as positive amounts.
 		BigInteger saleLoss = netGain.negate();
-		// A €30 loss with €10 already restricted leaves €20 allowable. If earlier restrictions cover
-		// the entire net loss, the floor at zero means there is no further loss to restrict.
-		// Cap at 0 to handle the case where some lots make profit while other make loss, resulting in saleLoss < restricted
-		BigInteger remainingAllowableLoss = saleLoss.subtract(earlierRestrictedLoss).max(BigInteger.ZERO);
-		boolean partialBuyback = sharesBoughtBack < sale.getQuantity();
-		// A partial buyback can overlap an earlier restriction. Stop when only part of the loss is still allowable.
-		if (partialBuyback && earlierRestrictedLoss.signum() > 0 && remainingAllowableLoss.signum() > 0) {
-			throw new IllegalArgumentException("Partial four-week buyback overlaps a loss already partly restricted "
-					+ "by an earlier purchase for " + sale.getStock().getIsin() + " on " + sale.getDatetime());
-		}
-
 		// Apply the buyback fraction to the whole sale loss. Adding sharesSold - 1 before integer division
 		// rounds the restriction up to the next 1/10,000 euro when there is a remainder.
 		BigInteger sharesSold = BigInteger.valueOf(sale.getQuantity());
 		BigInteger buybackRestrictedLoss = saleLoss.multiply(BigInteger.valueOf(sharesBoughtBack))
 				.add(sharesSold.subtract(BigInteger.ONE)).divide(sharesSold);
-		// A full buyback of the €30 loss above can add back only €20. The lot rows already excluded €10.
-		report.addBuybackRestriction(sale, sharesBoughtBack, buybackRestrictedLoss.min(remainingAllowableLoss));
+		report.addBuybackRestriction(sale, sharesBoughtBack, buybackRestrictedLoss);
 	}
 
-	private static SellReport salePortion(Transaction sale, Transaction matched, boolean recentBuy) {
+	private static SellReport salePortion(Transaction sale, Transaction matched) {
 		SellReport saleReport = new SellReport(sale.getStock(), sale);
-		saleReport.sellWithinFourWeeksAfterBuy = recentBuy;
-		saleReport.fourWeekRuleApplied = recentBuy;
 		int quantity = matched.getQuantity();
 		saleReport.sellTrasaction = quantity == sale.getQuantity() ? sale : sale.copyWithNewQuantity(quantity);
 		saleReport.setBuyTransaction(matched);

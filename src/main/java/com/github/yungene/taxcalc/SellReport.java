@@ -7,13 +7,9 @@ public class SellReport {
 	Stock stock;
 	// Report is associated with a single sell transaction
 	Transaction originalSellTransaction;
-	// In case of 4 week rule, we can split sell transaction into two, if we sell more than we bought in past 4 weeks.
+	// The portion of the sale matched to this purchase lot.
 	Transaction sellTrasaction;
 
-	// Whether a purchase before the sale restricts the loss on this lot.
-	boolean fourWeekRuleApplied = false;
-	boolean sellWithinFourWeeksAfterBuy = false;
-	
 	// Each share sold has a corresponding buy transaction. This lists all the buy transactions.
 	// Note that transactions here can be "partial" when we sell less than what was originally bought in the buy transaction.
 	// This means that quantity of buy is adjusted to match the sell.
@@ -47,13 +43,6 @@ public class SellReport {
 		return this.netGains;
 	}
 
-	public long getTaxableNetGains() {
-		if (this.fourWeekRuleApplied) {
-			return Math.max(this.netGains, 0);
-		}
-		return this.netGains;
-	}
-
 	public void setBuyTransaction(Transaction buyTx) {
 		this.buyTransaction = buyTx;
 		this.calculateNetGains();
@@ -65,10 +54,8 @@ public class SellReport {
 
 	@Override
 	public String toString() {
-		return "SellReport [stock=" + stock + ", netTaxableGains=" + this.getTaxableNetGains()  + ", netGains=" + netGains + ", sellTrasaction=" + sellTrasaction + ", buyTransaction=" + buyTransaction
-				+ ", originalSellTransaction=" + originalSellTransaction
-				+ ", fourWeekRuleApplied=" + fourWeekRuleApplied
-				+ ", sellWithinFourWeeksAfterBuy=" + sellWithinFourWeeksAfterBuy + "]";
+		return "SellReport [stock=" + stock + ", netGains=" + netGains + ", sellTrasaction=" + sellTrasaction
+				+ ", buyTransaction=" + buyTransaction + ", originalSellTransaction=" + originalSellTransaction + "]";
 	}
 	
 	

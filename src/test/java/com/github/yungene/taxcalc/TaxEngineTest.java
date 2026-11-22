@@ -2,7 +2,6 @@ package com.github.yungene.taxcalc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDateTime;
@@ -112,12 +111,9 @@ public class TaxEngineTest {
 				actualTR2017.getTaxableNetGains());
 	}
 
-	// https://www.revenue.ie/en/gains-gifts-and-inheritance/transfering-an-asset/selling-or-disposing-of-shares.aspx
-	// TODO: I believe this example is incorrect. Currently, we don't use the loss
-	// and benefit Revenue, so we are not in debt to Revenue, but I believe this is
-	// not correct and we can instead make use of this loss.
+	// This fixture comes from the historical Jane and Kevin example recorded in Sources.md.
 	@Test
-	public void testRevenueExample2Jane() {
+	void recentPurchaseLossWithoutBuybackIsAllowable() {
 		Stock stock = new Stock("Abcee Ltd", "IsinA");
 		var txBuy1 = new Transaction(true, LocalDateTime.of(2017, 4, 1, 12, 0), stock, 3000,
 				Transaction.euroToMil(1, 0), Transaction.euroToMil(1, 0), "b1", 5);
@@ -131,37 +127,33 @@ public class TaxEngineTest {
 
 		var actualTR2017 = te.reports.get(2017);
 		assertNotNull(actualTR2017);
-		// Even though we made a loss, we have 0 taxable losses as the loss falls under
-		// four weeks rule. So we swallow this loss and do not use it to offset any
-		// gains.
-		assertEquals(0, actualTR2017.getTaxableNetGains());
+		// The April 14 sale is 13 days after the purchase. With no later buyback, the full
+		// loss of 3,000 × (€1.00 - €0.67) = €990 is available to offset other gains.
+		assertEquals(-Transaction.euroToMil(990, 0), actualTR2017.getTaxableNetGains());
 	}
 
+	// This uses the same recent purchase and sale as Jane's fixture, followed by a partial buyback.
 	@Test
-	public void testRevenueExample2Kevin() {
+	void partialBuybackOfRecentPurchaseRestrictsOnlyReacquiredFraction() {
 		Stock stockA = new Stock("Abcee Ltd", "IsinA");
 		Stock stockB = new Stock("Xyzet Ltd", "IsinB");
 		var txBuyA1 = new Transaction(true, LocalDateTime.of(2017, 4, 1, 12, 0), stockA, 3000,
 				Transaction.euroToMil(1, 0), Transaction.euroToMil(1, 0), "ba1", 6);
-		// again use 0.67 as a price instead of 0.66(6). Why do they pick such bad
-		// examples?
+		// Use €0.67 per share here as well, giving the same €990 loss on the April 14 sale.
 		var txSellA1 = new Transaction(false, LocalDateTime.of(2017, 4, 14, 12, 0), stockA, 3000,
 				Transaction.euroToMil(0, 67), Transaction.euroToMil(0, 67), "sa1", 5);
-		// Buy-within-4-weeks-after-sell. This technically allows us to avail of the
-		// loss made by previous sell-within-4-weeks-after-buy. But we can only use this
-		// loss against the same stock. This is somewhat hard to keep track of, so we
-		// eat this loss to benefit Revenue.
-		// Note that we re-acquire less than we sold.
+		// The April 21 buyback is seven days after the sale. Rebuying 2,000 of the 3,000 shares
+		// restricts two-thirds of the €990 loss, leaving €330 available to offset other gains.
+		//
+		// We can technically also use the restricted 660 against the future profits on the repurchased shares
+		// but this is somewhat hard to track, so we eat this loss to benefit Revenue for now.
 		var txBuyA2 = new Transaction(true, LocalDateTime.of(2017, 4, 21, 12, 0), stockA, 2000,
 				Transaction.euroToMil(0, 50), Transaction.euroToMil(0, 50), "ba2", 4);
-		// We eventually sell the re-acquired stock, and we make profit. We can
-		// technically
-		// offset some of the losses, but as we said, we don't do that for simplicity.
+		// The June sale of the repurchased shares gains 2,000 × (€1.00 - €0.50) = €1,000.
+		// The restricted €660 could offset gains on those shares, but the calculator discards it by design.
 		var txSellA2 = new Transaction(false, LocalDateTime.of(2017, 6, 14, 12, 0), stockA, 2000,
 				Transaction.euroToMil(1, 0), Transaction.euroToMil(1, 0), "sa2", 3);
-		// We add another stock B. We make a profit on sale of it. However, we don't
-		// offset any losses from Stock A against it as all the losses were under 4
-		// weeks rule.
+		// We add another stock B and make €1,000 on its sale. The unrestricted loss on A can offset this gain as well.
 		var txBuyB1 = new Transaction(true, LocalDateTime.of(2017, 8, 21, 12, 0), stockB, 1000,
 				Transaction.euroToMil(1, 0), Transaction.euroToMil(1, 0), "bb1", 2);
 		var txSellB1 = new Transaction(false, LocalDateTime.of(2017, 11, 14, 12, 0), stockB, 1000,
@@ -172,13 +164,8 @@ public class TaxEngineTest {
 
 		var actualTR2017 = te.reports.get(2017);
 		assertNotNull(actualTR2017);
-		// Even though we made a loss, we have 0 taxable losses as the loss falls under
-		// four weeks rule. So we swallow this loss and do not use it to offset any
-		// gains.
-		assertEquals(
-				txSellA2.getQuantity() * (txSellA2.getEuroTotalPrice() - txBuyA2.getEuroTotalPrice())
-						+ txSellB1.getQuantity() * (txSellB1.getEuroTotalPrice() - txBuyB1.getEuroTotalPrice()),
-				actualTR2017.getTaxableNetGains());
+		// Taxable net gain is €1,000 from the later A sale + €1,000 from B - €330 of allowable loss.
+		assertEquals(Transaction.euroToMil(1670, 0), actualTR2017.getTaxableNetGains());
 	}
 
 	/*
@@ -254,7 +241,7 @@ public class TaxEngineTest {
 		assertEquals(-Transaction.euroToMil(25, 0), report.sales.get(1).getNetGains());
 		// One of two shares was bought back, leaving half of the €30 loss allowable.
 		assertEquals(-Transaction.euroToMil(15, 0), report.getTaxableNetGains());
-		assertTrue(report.prettyPrint().contains("Shares bought back 1 of 2. Additional restricted loss €15.0000."));
+		assertTrue(report.prettyPrint().contains("Shares bought back 1 of 2. Restricted loss €15.0000."));
 	}
 
 	@Test
@@ -273,7 +260,7 @@ public class TaxEngineTest {
 	}
 
 	@Test
-	void partialBuybackWithAnEarlierPurchaseRestrictionStopsTheCalculation() {
+	void partialBuybackAppliesToTheLossAcrossRecentAndOlderLots() {
 		Stock stock = new Stock("Example", "ISIN");
 		var oldBuy = new Transaction(true, LocalDateTime.of(2023, 11, 1, 12, 0), stock, 1, 100_000, 100_000, "old-buy", 3);
 		var recentBuy = new Transaction(true, LocalDateTime.of(2023, 12, 30, 12, 0), stock, 1,
@@ -282,10 +269,13 @@ public class TaxEngineTest {
 		var buyback = new Transaction(true, LocalDateTime.of(2024, 1, 15, 12, 0), stock, 1, 30_000, 30_000, "buyback", 0);
 		var engine = new TaxEngine(List.of(oldBuy, recentBuy, sale, buyback));
 
-		IllegalArgumentException error = assertThrows(IllegalArgumentException.class, engine::calculateTaxFull);
+		engine.calculateTaxFull();
 
-		assertTrue(error.getMessage().contains("Partial four-week buyback overlaps a loss already partly restricted"));
-		assertTrue(engine.reports.isEmpty());
+		TaxReport report = engine.reports.get(2024);
+		assertEquals(recentBuy.getOrderId(), report.sales.get(0).getBuyTransaction().getOrderId());
+		assertEquals(oldBuy.getOrderId(), report.sales.get(1).getBuyTransaction().getOrderId());
+		// The two lots lose €10 and €5. Buying back half the shares leaves half the €15 loss allowable.
+		assertEquals(-Transaction.euroToMil(7, 50), report.getTaxableNetGains());
 	}
 
 	@Test
@@ -406,9 +396,8 @@ public class TaxEngineTest {
 		assertEquals(6500 * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
 	}
 
-	// Test that we don't use loss for offsetting if we sell wtihin 4 weeks of buy.
-	// FIFO matches 1 Mar then 14 Mar; LIFO matches 14 Mar then 1 Mar. Taxable
-	// result is the same because those lots are both 4-week losses.
+	// FIFO matches 1 Mar then 14 Mar. LIFO matches 14 Mar then 1 Mar.
+	// Both sales are losses, and each loss counts in full because there is no buyback.
 	@Test
 	public void testFourWeekSellNoReacquire1() {
 		Stock stockA = new Stock("Stock A", "IsinA");
@@ -451,9 +440,14 @@ public class TaxEngineTest {
 
 			var actualTR2021 = te.reports.get(2021);
 			assertNotNull(actualTR2021);
-			// We make 2000.00 gain on Stock B. 4-week losses on A are disregarded by design. We then
-			// make 700.00 gain on Stock A (matched against the 2020 lot). Net 2700.00.
-			assertEquals(2700 * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
+			assertEquals((fifoFourWeekRule ? txBuyA2 : txBuyA3).getOrderId(),
+					actualTR2021.sales.get(0).getBuyTransaction().getOrderId());
+			assertEquals((fifoFourWeekRule ? txBuyA3 : txBuyA2).getOrderId(),
+					actualTR2021.sales.get(1).getBuyTransaction().getOrderId());
+			assertEquals(txBuyA1.getOrderId(), actualTR2021.sales.get(2).getBuyTransaction().getOrderId());
+			// We make €2,000 on Stock B and €700 on the June sale of Stock A, matched against the 2020 lot.
+			// The March sales reduce that €2,700 by €300 + €150 with FIFO or €400 + €100 with LIFO.
+			assertEquals(Transaction.euroToMil(fifoFourWeekRule ? 2250 : 2200, 0), actualTR2021.getTaxableNetGains());
 		}
 	}
 
@@ -557,7 +551,7 @@ public class TaxEngineTest {
 	@Test
 	public void testFourWeekRuleBoundaries() {
 		Stock stockA = new Stock("Stock A", "IsinA");
-		var txBuyA1 = new Transaction(true, LocalDateTime.of(2023, 1, 1, 12, 0), stockA, 1000,
+		var txBuyA1 = new Transaction(true, LocalDateTime.of(2023, 4, 15, 12, 0), stockA, 1000,
 				Transaction.euroToMil(3, 0), Transaction.euroToMil(3, 0), "ba1", 10);
 
 		var txSellA1 = new Transaction(false, LocalDateTime.of(2023, 5, 1, 12, 0), stockA, 1000,
@@ -578,7 +572,7 @@ public class TaxEngineTest {
 	@Test
 	public void testFourWeekRuleBoundaries2() {
 		Stock stockA = new Stock("Stock A", "IsinA");
-		var txBuyA1 = new Transaction(true, LocalDateTime.of(2023, 1, 1, 12, 0), stockA, 1000,
+		var txBuyA1 = new Transaction(true, LocalDateTime.of(2023, 4, 15, 12, 0), stockA, 1000,
 				Transaction.euroToMil(3, 0), Transaction.euroToMil(3, 0), "ba1", 10);
 
 		var txSellA1 = new Transaction(false, LocalDateTime.of(2023, 5, 1, 12, 0), stockA, 1000,
@@ -596,43 +590,46 @@ public class TaxEngineTest {
 		assertEquals(-1000 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
 	}
 
-	// These two tests cover the scenario from Revenue's example. But I am not sure
-	// this is correct. The example benefits Revenue, but there is nothing in
-	// official documents supporting this calculation.
 	@Test
-	public void testFourWeekRuleBoundariesSale() {
+	void purchaseExactlyTwentyEightDaysBeforeSaleTakesPriority() {
 		Stock stockA = new Stock("Stock A", "IsinA");
+		var olderBuy = new Transaction(true, LocalDateTime.of(2022, 12, 1, 12, 0), stockA, 1000,
+				Transaction.euroToMil(4, 0), Transaction.euroToMil(4, 0), "older-buy", 11);
 		var txBuyA1 = new Transaction(true, LocalDateTime.of(2023, 1, 1, 12, 0), stockA, 1000,
 				Transaction.euroToMil(3, 0), Transaction.euroToMil(3, 0), "ba1", 10);
-		// sell on the 29th day
+		// January 29 is exactly 28 calendar days after the January 1 purchase, which takes priority.
 		var txSellA1 = new Transaction(false, LocalDateTime.of(2023, 1, 29, 15, 0), stockA, 1000,
 				Transaction.euroToMil(2, 0), Transaction.euroToMil(2, 0), "sa1", 7);
 
-		TaxEngine te = new TaxEngine(List.of(txBuyA1, txSellA1));
+		TaxEngine te = new TaxEngine(List.of(olderBuy, txBuyA1, txSellA1));
 		te.calculateTaxFull();
 
 		var actualTR2023 = te.reports.get(2023);
 		assertNotNull(actualTR2023);
-		// We expect 4 weeks rule to restrict the use of loss
-		assertEquals(0, actualTR2023.getTaxableNetGains());
+		assertEquals(txBuyA1.getOrderId(), actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
+		// The loss is 1,000 × (€3 - €2) and counts in full because there is no buyback.
+		assertEquals(-Transaction.euroToMil(1000, 0), actualTR2023.getTaxableNetGains());
 	}
 
 	@Test
-	public void testFourWeekRuleBoundariesSale2() {
+	void purchaseTwentyNineDaysBeforeSaleUsesNormalFifo() {
 		Stock stockA = new Stock("Stock A", "IsinA");
+		var olderBuy = new Transaction(true, LocalDateTime.of(2022, 12, 1, 12, 0), stockA, 1000,
+				Transaction.euroToMil(4, 0), Transaction.euroToMil(4, 0), "older-buy", 11);
 		var txBuyA1 = new Transaction(true, LocalDateTime.of(2023, 1, 1, 12, 0), stockA, 1000,
 				Transaction.euroToMil(3, 0), Transaction.euroToMil(3, 0), "ba1", 10);
-		// sell on the 30th day
+		// January 30 is 29 calendar days later. Both purchases are outside the window, so FIFO applies.
 		var txSellA1 = new Transaction(false, LocalDateTime.of(2023, 1, 30, 2, 0), stockA, 1000,
 				Transaction.euroToMil(2, 0), Transaction.euroToMil(2, 0), "sa1", 7);
 
-		TaxEngine te = new TaxEngine(List.of(txBuyA1, txSellA1));
+		TaxEngine te = new TaxEngine(List.of(olderBuy, txBuyA1, txSellA1));
 		te.calculateTaxFull();
 
 		var actualTR2023 = te.reports.get(2023);
 		assertNotNull(actualTR2023);
-		// We expect a loss
-		assertEquals(-1000 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+		assertEquals(olderBuy.getOrderId(), actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
+		// The December lot gives a loss of 1,000 × (€4 - €2), all allowable with no buyback.
+		assertEquals(-Transaction.euroToMil(2000, 0), actualTR2023.getTaxableNetGains());
 	}
 
 	// Test 4 week boundary for FIFO, assume profit and check that it first matches
@@ -702,10 +699,9 @@ public class TaxEngineTest {
 
 			var actualTR2023 = te.reports.get(2023);
 			assertNotNull(actualTR2023);
-			// We make -1000.00 loss on sale of shares bought <4 weeks ago, but we disregard
-			// this loss for simplicity due to 4 weeks rule. We make 500 gain on older
-			// shares and we count it for taxes. Only one lot is in the 4-week window.
-			assertEquals(500 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+			// The recent lot loses 1,000 × (€5 - €4) = €1,000. The remaining 500 shares come from
+			// the older lot and gain 500 × (€4 - €3) = €500. With no buyback, the net €500 loss counts.
+			assertEquals(-1 * Transaction.euroToMil(500, 0), actualTR2023.getTaxableNetGains());
 		}
 	}
 
@@ -730,11 +726,13 @@ public class TaxEngineTest {
 			var actualTR2023 = te.reports.get(2023);
 			assertNotNull(actualTR2023);
 			if (fifoFourWeekRule) {
-				// FIFO: match 1000 @ 5 (loss disregarded) then 500 @ 3 (gain 500).
-				assertEquals(500 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+				// FIFO uses 1,000 shares at €5 and then 500 at €3. The €1,000 loss exceeds the €500 gain.
+				assertEquals(txBuyA1.getOrderId(), actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
+				assertEquals(-1 * Transaction.euroToMil(500, 0), actualTR2023.getTaxableNetGains());
 			} else {
-				// LIFO: match 1000 @ 3 (gain 1000) then 500 @ 5 (loss disregarded).
-				assertEquals(1000 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+				// LIFO uses 1,000 shares at €3 and then 500 at €5. The €1,000 gain exceeds the €500 loss.
+				assertEquals(txBuyA2.getOrderId(), actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
+				assertEquals(Transaction.euroToMil(500, 0), actualTR2023.getTaxableNetGains());
 			}
 		}
 	}
@@ -759,12 +757,18 @@ public class TaxEngineTest {
 
 			var actualTR2023 = te.reports.get(2023);
 			assertNotNull(actualTR2023);
+			String firstLot = (fifoFourWeekRule ? txBuyA1 : txBuyA2).getOrderId();
+			assertEquals(firstLot, actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
+			assertEquals(firstLot, actualTR2023.sales.get(1).getBuyTransaction().getOrderId());
+			assertEquals(60, actualTR2023.sales.get(1).getBuyTransaction().getQuantity());
 			if (fifoFourWeekRule) {
-				// FIFO: 40 then 60 of the @5 lot (losses disregarded), then 20 of @3 (gain 20).
-				assertEquals(20 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+				// FIFO uses 40 then 60 shares from the €5 lot, losing €100 in total.
+				// The last 20 shares come from the €3 lot and gain €20.
+				assertEquals(-Transaction.euroToMil(80, 0), actualTR2023.getTaxableNetGains());
 			} else {
-				// LIFO: 40 then 60 of the @3 lot (gain 100), then 20 of @5 (loss disregarded).
-				assertEquals(100 * Transaction.euroToMil(1, 0), actualTR2023.getTaxableNetGains());
+				// LIFO uses 40 then 60 shares from the €3 lot, gaining €100 in total.
+				// The last 20 shares come from the €5 lot and lose €20.
+				assertEquals(Transaction.euroToMil(80, 0), actualTR2023.getTaxableNetGains());
 			}
 		}
 	}

@@ -44,7 +44,7 @@ public class TaxReport {
 		BigInteger netGains = BigInteger.ZERO;
 		long totalSales = 0;
 		for (var sellReport : this.sales) {
-			var gains = sellReport.getTaxableNetGains();
+			var gains = sellReport.getNetGains();
 			netGains = netGains.add(BigInteger.valueOf(gains));
 			// TODO: move this method to Transaction
 			totalSales += sellReport.sellTrasaction.getEuroTotalPrice() * sellReport.sellTrasaction.getQuantity();
@@ -86,7 +86,7 @@ public class TaxReport {
 	private static final class BuybackRestriction {
 		final Transaction sale;
 		final int sharesBoughtBack;
-		// A nonnegative amount in 1/10,000-euro units. Zero means the earlier-purchase rule already covers the loss.
+		// The positive amount of loss excluded from offsets, in 1/10,000-euro units.
 		final BigInteger restrictedLoss;
 
 		BuybackRestriction(Transaction sale, int sharesBoughtBack, BigInteger restrictedLoss) {
@@ -98,7 +98,7 @@ public class TaxReport {
 		@Override
 		public String toString() {
 			return String.format("Four-week buyback for %s sale on %s. Shares bought back %d of %d. "
-					+ "Additional restricted loss €%s.", sale.getStock().getIsin(), sale.getDatetime(),
+					+ "Restricted loss €%s.", sale.getStock().getIsin(), sale.getDatetime(),
 					sharesBoughtBack, sale.getQuantity(), new BigDecimal(restrictedLoss, 4).toPlainString());
 		}
 	}

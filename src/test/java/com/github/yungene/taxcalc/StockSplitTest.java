@@ -131,29 +131,33 @@ class StockSplitTest {
     }
 
     @Test void preSplitAcquisitionDateControlsTwentyEightDayMatchingAfterSplit() throws Exception {
+        Transaction olderBuy = buy(2023, 12, 1, "OLD", 10, 120_000, 2);
         Transaction buy = buy(2024, 1, 1, "OLD", 10, 100_000, 1);
         CorporateActionRegistry actions = registry("2024-01-10", "OLD", "NEW", 2, 1);
         Transaction withinWindowSell = sell(2024, 1, 20, "NEW", 20, 80_000, 0);
-        TaxEngine engine = new TaxEngine(List.of(buy, withinWindowSell), actions);
+        TaxEngine engine = new TaxEngine(List.of(olderBuy, buy, withinWindowSell), actions);
         engine.calculateTaxFull();
-        assertTrue(engine.reports.get(2024).sales.get(0).fourWeekRuleApplied);
-        assertTrue(engine.reports.get(2024).sales.get(0).sellWithinFourWeeksAfterBuy);
-        assertEquals(LocalDateTime.of(2024, 1, 1, 12, 0), buy.getDatetime());
+        // January 20 is 19 days after the January purchase. That lot takes priority over December's lot.
+        Transaction matched = engine.reports.get(2024).sales.get(0).getBuyTransaction();
+        assertEquals(buy.getDatetime(), matched.getDatetime());
         // The split halves the basis per share. 20 * (80_000 - 50_000) = 600_000.
         assertEquals(600_000, engine.reports.get(2024).getTaxableNetGains());
     }
 
     @Test void acquisitionOutsideTwentyEightDaysIsNotResetBySplit() throws Exception {
+        Transaction olderBuy = buy(2023, 12, 1, "OLD", 10, 120_000, 2);
         Transaction buy = new Transaction(true, LocalDateTime.of(2024, 1, 1, 12, 0), new Stock("Example", "OLD"),
                 10, 100_000, 100_000, "", 1);
         CorporateActionRegistry actions = registry("2024-01-10", "OLD", "NEW", 2, 1);
         Transaction sell = new Transaction(false, LocalDateTime.of(2024, 1, 30, 12, 0), new Stock("Example", "NEW"),
                 20, 80_000, 80_000, "", 0);
-        TaxEngine engine = new TaxEngine(List.of(buy, sell), actions);
+        TaxEngine engine = new TaxEngine(List.of(olderBuy, buy, sell), actions);
         engine.calculateTaxFull();
-        assertFalse(engine.reports.get(2024).sales.get(0).sellWithinFourWeeksAfterBuy);
-        // January 30 is 29 days after the original purchase. The gain is still 20 * (80_000 - 50_000).
-        assertEquals(600_000, engine.reports.get(2024).getTaxableNetGains());
+        // January 30 is 29 days after the January purchase. The split preserves that acquisition date.
+        Transaction matched = engine.reports.get(2024).sales.get(0).getBuyTransaction();
+        assertEquals(olderBuy.getDatetime(), matched.getDatetime());
+        // Both purchases are outside the window, so FIFO takes December's lot. 20 * (80_000 - 60_000) = 400_000.
+        assertEquals(400_000, engine.reports.get(2024).getTaxableNetGains());
     }
 
     @Test void buyOnSplitDateUsesPostSplitUnits() throws Exception {
@@ -192,22 +196,25 @@ class StockSplitTest {
         assertEquals(2, sales.size());
         // Sequence puts the midnight buy before the sale. Its 2 shares gain 2 * (60_000 - 30_000).
         assertSalePortion(sales.get(0), 2, 60_000);
-        assertTrue(sales.get(0).sellWithinFourWeeksAfterBuy);
+        assertEquals(midnightBuy.getSeqNum(), sales.get(0).getBuyTransaction().getSeqNum());
         // The other 8 shares come from the older lot, doubled by the split. Gain is 8 * (60_000 - 50_000).
         assertSalePortion(sales.get(1), 8, 80_000);
-        assertFalse(sales.get(1).sellWithinFourWeeksAfterBuy);
+        assertEquals(originalBuy.getSeqNum(), sales.get(1).getBuyTransaction().getSeqNum());
         assertEquals(2, midnightBuy.getQuantity());
         assertTrue(midnightBuy.getSplitAdjustments().isEmpty());
     }
 
     @Test void exactTwentyEightDaySplitBoundaryIsIncluded() throws Exception {
+        Transaction olderBuy = buy(2023, 12, 1, "OLD", 10, 120_000, 2);
         Transaction buy = new Transaction(true, LocalDateTime.of(2024, 1, 1, 0, 0),
                 new Stock("Example", "OLD"), 10, 100_000, 100_000, "", 1);
         CorporateActionRegistry actions = registry("2024-01-10", "OLD", "NEW", 2, 1);
         Transaction sell = sell(2024, 1, 29, "NEW", 20, 80_000, 0);
-        TaxEngine engine = new TaxEngine(List.of(buy, sell), actions);
+        TaxEngine engine = new TaxEngine(List.of(olderBuy, buy, sell), actions);
         engine.calculateTaxFull();
-        assertTrue(engine.reports.get(2024).sales.get(0).sellWithinFourWeeksAfterBuy);
+        // The January 1 lot is still recent on January 29, including a purchase at midnight.
+        Transaction matched = engine.reports.get(2024).sales.get(0).getBuyTransaction();
+        assertEquals(buy.getDatetime(), matched.getDatetime());
     }
 
     @Test void buybackAcrossShareCountChangeIsRejectedOnDayTwentyEight() throws Exception {

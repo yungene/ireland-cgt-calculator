@@ -4,14 +4,17 @@
 My understanding of 4 week rules:
 - If I buy some shares on 1st May, then sell on 15 May (within 28 days), then:
     - If I make profit, then I pay CGT on it
-    - If I make a loss, then I cannot use this loss to offset against any other gains. Unless I re-acquire these shares within another 28 days. In that case I can offset the losses again any gains in the future on these specific shares.
-        - Since this is complex to track, I chose to give up this loss and never use it for offsetting.
+    - If I make loss, then:
+        - If I re-acquire shares again within another 28 days, then I cannot use the loss for offsetting gains.
+            - I can offset the losses against gains made on the re-acquired shares.
+                - Since this is complex to track, I chose to give up this loss and never use it for offsetting.
+        - If I don't re-acquire shares within 28 days, then I can use the loss for offsetting gains. 
 - If I buy some shares on 1 March, then sell on 15 May (>28 days), then:
-     - If I make profit, then I pay CGT on it.
-     - If I make loss, then:
-         - If I re-acquire shares again within another 28 days, then I cannot use the loss for offsetting gains.
-             - I can offset the losses against gains made on the re-acquired shares.
-         - If I don't re-acquire shares within 28 days, then I can use the loss for offsetting gains. 
+    - If I make profit, then I pay CGT on it.
+    - If I make loss, then:
+        - If I re-acquire shares again within another 28 days, then I cannot use the loss for offsetting gains.
+            - I can offset the losses against gains made on the re-acquired shares.
+        - If I don't re-acquire shares within 28 days, then I can use the loss for offsetting gains. 
          
 The similarity is that in both cases if I re-acquire the shares, then I can offset the losses against the gains on the new shares. The difference is that if the loss was on a purchase made more than 28 days ago, then assuming I don't re-acquire anything I can use the losses to offset gains as usual.
 
@@ -90,11 +93,9 @@ derived from the disposal of the shares re-acquired within four weeks. Where the
 reacquisition involves a fraction only of the shares sold the restriction will be
 confined to a corresponding fraction of the loss.
 
-#### Loss on sale after purchase within 28 days
+#### Historical Revenue example
 
-The Act does not says anything about loss on sale made within 4 weeks of the purchase when the shares were not re-acquired. But Example 2 on revenue's website shows that we cannot use this loss. This is confusing and not convincing.
-
-[https://www.revenue.ie/en/gains-gifts-and-inheritance/transfering-an-asset/selling-or-disposing-of-shares.aspx](https://www.revenue.ie/en/gains-gifts-and-inheritance/transfering-an-asset/selling-or-disposing-of-shares.aspx)
+An older version of Revenue's page used the Jane and Kevin example below. This was the basis for the calculator's earlier conservative treatment. The current page, published on 24 July 2026, separates purchase-lot identification from the loss restriction on repurchases after the sale. [Revenue's current share-disposal guidance](https://www.revenue.ie/en/gains-gifts-and-inheritance/transfering-an-asset/selling-or-disposing-of-shares.aspx)
 
 > Shares sold within four weeks of acquisition
 
