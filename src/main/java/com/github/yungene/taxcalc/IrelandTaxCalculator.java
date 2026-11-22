@@ -2,6 +2,7 @@ package com.github.yungene.taxcalc;
 
 import java.io.File;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 
 import picocli.CommandLine;
@@ -33,7 +34,7 @@ public class IrelandTaxCalculator implements Callable<Integer> {
 		List<Transaction> txs = txsParser.parseFile(this.transactionsFile, registry);
 		var taxEngine = new TaxEngine(txs, registry, this.fifoFourWeekRule);
 		taxEngine.calculateTaxFull();
-		for (var report : taxEngine.reports.values()) {
+		for (var report : new TreeMap<>(taxEngine.reports).values()) {
 			System.out.println(report.prettyPrint());
 		}
 		return 0;
