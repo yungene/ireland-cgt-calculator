@@ -10,9 +10,8 @@ public class SellReport {
 	// In case of 4 week rule, we can split sell transaction into two, if we sell more than we bought in past 4 weeks.
 	Transaction sellTrasaction;
 
-	// Whether we applied four week rule here.
+	// Whether a purchase before the sale restricts the loss on this lot.
 	boolean fourWeekRuleApplied = false;
-	boolean buyWithinFourWeeksAfterSell = false;
 	boolean sellWithinFourWeeksAfterBuy = false;
 	
 	// Each share sold has a corresponding buy transaction. This lists all the buy transactions.
@@ -68,8 +67,8 @@ public class SellReport {
 	public String toString() {
 		return "SellReport [stock=" + stock + ", netTaxableGains=" + this.getTaxableNetGains()  + ", netGains=" + netGains + ", sellTrasaction=" + sellTrasaction + ", buyTransaction=" + buyTransaction
 				+ ", originalSellTransaction=" + originalSellTransaction
-				+ ", fourWeekRuleApplied=" + fourWeekRuleApplied + ", buyWithinFourWeeksAfterSell="
-				+ buyWithinFourWeeksAfterSell + ", sellWithinFourWeeksAfterBuy=" + sellWithinFourWeeksAfterBuy + "]";
+				+ ", fourWeekRuleApplied=" + fourWeekRuleApplied
+				+ ", sellWithinFourWeeksAfterBuy=" + sellWithinFourWeeksAfterBuy + "]";
 	}
 	
 	

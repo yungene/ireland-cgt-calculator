@@ -48,15 +48,18 @@ Features:
 - 4 weeks rule for 28 days before + 1 day of sale + 28 after.
     - My own interpretation of the rules. See [Sources.md](/Sources.md) for my sources. And see tests for examples.
     - Default matching within the 4-week window is LIFO. Pass `--fifo-four-week-rule` for FIFO.
+    - Eligible buyback shares are allocated to loss sales in chronological order. The restricted fraction of each sale's loss is excluded from the annual total and discarded.
 - Includes transaction fees in calculations. Add to buy price, subtract from sell price.
 
 Limitations:
 - Registered splits require each open purchase lot to convert to a whole number of shares.
 - Calculation stops if matching a four-week buyback to a loss sale would cross a change in the share count. A 1-for-1 ISIN migration leaves the share count unchanged.
+- Calculation also stops if a partial buyback overlaps a sale loss that is already partly restricted by the four-week rule for earlier purchases.
 - Might lose a bit of precision for Degiro inputs. Stock price is calculated as value divided by quantity. Broker fees are evenly spread across all the stocks in a transaction. I try to round the values in such a way to benefit Revenue, not the user. This way, in the worst case we might overpay a few cents.
 - Currency autofx fees not included, but I am not sure if they are to be included in fees for tax purposes.
 
 TODO:
+- Keep the four weeks before a sale for cost-basis matching and restrict losses only for qualifying buybacks in the four weeks after the sale. Remove the earlier-purchase loss suppression and the guard for overlapping restrictions.
 - Export results in CSV format for post processing.
 - Export parsed transactions in a custom format as a CSV. Add support for inputting this custom CSV format. That way we can then import files from different brokers (IBKR, Revolut, TR).
 - Allow to import multiple files with transactions.

@@ -191,10 +191,10 @@ class StockSplitTest {
         List<SellReport> sales = engine.reports.get(2024).sales;
         assertEquals(2, sales.size());
         // Sequence puts the midnight buy before the sale. Its 2 shares gain 2 * (60_000 - 30_000).
-        assertSalePortion(sales.get(0), 2, false, 60_000);
+        assertSalePortion(sales.get(0), 2, 60_000);
         assertTrue(sales.get(0).sellWithinFourWeeksAfterBuy);
         // The other 8 shares come from the older lot, doubled by the split. Gain is 8 * (60_000 - 50_000).
-        assertSalePortion(sales.get(1), 8, false, 80_000);
+        assertSalePortion(sales.get(1), 8, 80_000);
         assertFalse(sales.get(1).sellWithinFourWeeksAfterBuy);
         assertEquals(2, midnightBuy.getQuantity());
         assertTrue(midnightBuy.getSplitAdjustments().isEmpty());
@@ -231,7 +231,7 @@ class StockSplitTest {
         engine.calculateTaxFull();
 
         // February 7 is day 29, so the full loss of 10 * (50_000 - 100_000) remains allowable.
-        assertSalePortion(engine.reports.get(2024).sales.get(0), 10, false, -500_000);
+        assertSalePortion(engine.reports.get(2024).sales.get(0), 10, -500_000);
         assertEquals(-500_000, engine.reports.get(2024).getTaxableNetGains());
     }
 
@@ -245,7 +245,7 @@ class StockSplitTest {
         engine.calculateTaxFull();
 
         // The sale predates the split and gains 1 * (150_000 - 100_000).
-        assertSalePortion(engine.reports.get(2024).sales.get(0), 1, false, 50_000);
+        assertSalePortion(engine.reports.get(2024).sales.get(0), 1, 50_000);
         assertEquals(50_000, engine.reports.get(2024).getTaxableNetGains());
     }
 
@@ -263,10 +263,10 @@ class StockSplitTest {
         TaxReport report = engine.reports.get(2024);
         assertEquals(3, report.sales.size());
         // The first sale nets 20_000 from (160_000 - 200_000) + (160_000 - 100_000).
-        assertSalePortion(report.sales.get(0), 1, false, -40_000);
-        assertSalePortion(report.sales.get(1), 1, false, 60_000);
+        assertSalePortion(report.sales.get(0), 1, -40_000);
+        assertSalePortion(report.sales.get(1), 1, 60_000);
         // The one-share buyback covers the later loss of 50_000 - 100_000.
-        assertSalePortion(report.sales.get(2), 1, true, -50_000);
+        assertSalePortion(report.sales.get(2), 1, -50_000);
         assertEquals(20_000, report.getTaxableNetGains());
     }
 
@@ -281,7 +281,7 @@ class StockSplitTest {
         engine.calculateTaxFull();
 
         // Two shares from the January 9 buyback cover the entire loss of 2 * (50_000 - 100_000).
-        assertSalePortion(engine.reports.get(2024).sales.get(0), 2, true, -100_000);
+        assertSalePortion(engine.reports.get(2024).sales.get(0), 2, -100_000);
         assertEquals(0, engine.reports.get(2024).getTaxableNetGains());
         // The full buyback lot doubles from 4 to 8 shares and keeps its 4 * 30_000 basis.
         assertEquals(8, workingLot(engine, beforeSplit).getQuantity());
@@ -310,11 +310,9 @@ class StockSplitTest {
         engine.calculateTaxFull();
 
         TaxReport report = engine.reports.get(2024);
-        assertEquals(2, report.sales.size());
-        // The split cuts basis to 50_000 per share. 6 * (25_000 - 50_000) is restricted,
-        // and the loss on the other 2 shares remains allowable.
-        assertSalePortion(report.sales.get(0), 6, true, -150_000);
-        assertSalePortion(report.sales.get(1), 2, false, -50_000);
+        assertEquals(1, report.sales.size());
+        // The split cuts basis to 50_000 per share. The buyback restricts 6/8 of the 200_000 loss.
+        assertSalePortion(report.sales.get(0), 8, -200_000);
         assertEquals(-50_000, report.getTaxableNetGains());
     }
 
@@ -331,9 +329,9 @@ class StockSplitTest {
         TaxReport report = engine.reports.get(2024);
         assertEquals(2, report.sales.size());
         // The first sale claims all 5 buyback shares. Its loss is 5 * (60_000 - 100_000).
-        assertSalePortion(report.sales.get(0), 5, true, -200_000);
+        assertSalePortion(report.sales.get(0), 5, -200_000);
         // The second sale has no buyback shares left, so its loss of 5 * (50_000 - 100_000) counts.
-        assertSalePortion(report.sales.get(1), 5, false, -250_000);
+        assertSalePortion(report.sales.get(1), 5, -250_000);
         assertEquals(-250_000, report.getTaxableNetGains());
     }
 
@@ -346,9 +344,8 @@ class StockSplitTest {
                 + buyback.getDatetime().toLocalDate()));
     }
 
-    private static void assertSalePortion(SellReport sale, int quantity, boolean reacquired, long gain) {
+    private static void assertSalePortion(SellReport sale, int quantity, long gain) {
         assertEquals(quantity, sale.sellTrasaction.getQuantity());
-        assertEquals(reacquired, sale.buyWithinFourWeeksAfterSell);
         assertEquals(gain, sale.getNetGains());
     }
 
@@ -380,7 +377,7 @@ class StockSplitTest {
         assertEquals(1, buy.getSplitAdjustments().size());
         TaxReport report = engine.reports.get(2024);
         assertEquals(1, report.sales.size());
-        assertSalePortion(report.sales.get(0), 1, false, 40_000);
+        assertSalePortion(report.sales.get(0), 1, 40_000);
         assertEquals(40_000, report.getTaxableNetGains());
     }
 
@@ -472,7 +469,7 @@ class StockSplitTest {
 
             SellReport report = engine.reports.get(2024).sales.get(0);
             // One split halves the 60_000 basis. One share sold at 50_000 gains 20_000 in either run.
-            assertSalePortion(report, 1, false, 20_000);
+            assertSalePortion(report, 1, 20_000);
             assertEquals(1, report.getBuyTransaction().getSplitAdjustments().size());
             assertEquals(2, buy.getQuantity());
             assertEquals(60_000, buy.getEuroTotalPrice());
@@ -550,9 +547,9 @@ class StockSplitTest {
         assertEquals(6_666, buy.getSplitAdjustments().get(0).unitBasisAfter);
         TaxReport report = engine.reports.get(2024);
         // First sale gains 10_000 - 6_666. The remaining basis is 20_000 - 6_666 = 13_334.
-        assertSalePortion(report.sales.get(0), 1, false, 3_334);
+        assertSalePortion(report.sales.get(0), 1, 3_334);
         // Final sale gains 2 * 10_000 - 13_334. Together the sales use the full 20_000 basis.
-        assertSalePortion(report.sales.get(1), 2, false, 6_666);
+        assertSalePortion(report.sales.get(1), 2, 6_666);
         assertEquals(10_000, report.getTaxableNetGains());
     }
 

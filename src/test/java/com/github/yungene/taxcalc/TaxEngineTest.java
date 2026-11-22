@@ -2,11 +2,12 @@ package com.github.yungene.taxcalc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDateTime;
 import java.util.List;
 
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.Test;
 
 public class TaxEngineTest {
@@ -228,9 +229,7 @@ public class TaxEngineTest {
 		assertEquals(1000 * Transaction.euroToMil(1, 0), actualTR2021.getTaxableNetGains());
 	}
 
-	// TODO: fix this
 	@Test
-	@Disabled("The buyback restricts only the first lot's loss, leaving €25 allowable instead of €15")
 	void partialBuybackRestrictsTheSameFractionOfTheWholeSaleLoss() {
 		Stock stock = new Stock("Example", "ISIN");
 		long tenEuros = Transaction.euroToMil(10, 0);
@@ -249,8 +248,44 @@ public class TaxEngineTest {
 
 		engine.calculateTaxFull();
 
+		TaxReport report = engine.reports.get(2024);
+		assertEquals(2, report.sales.size());
+		assertEquals(-Transaction.euroToMil(5, 0), report.sales.get(0).getNetGains());
+		assertEquals(-Transaction.euroToMil(25, 0), report.sales.get(1).getNetGains());
 		// One of two shares was bought back, leaving half of the €30 loss allowable.
-		assertEquals(-Transaction.euroToMil(15, 0), engine.reports.get(2024).getTaxableNetGains());
+		assertEquals(-Transaction.euroToMil(15, 0), report.getTaxableNetGains());
+		assertTrue(report.prettyPrint().contains("Shares bought back 1 of 2. Additional restricted loss €15.0000."));
+	}
+
+	@Test
+	void partialBuybackUsesTheNetLossAndRoundsTheRestrictionUp() {
+		Stock stock = new Stock("Example", "ISIN");
+		var cheaperBuy = new Transaction(true, LocalDateTime.of(2023, 11, 1, 12, 0), stock, 1, 5, 5, "buy-1", 3);
+		var dearerBuy = new Transaction(true, LocalDateTime.of(2023, 12, 1, 12, 0), stock, 2, 9, 9, "buy-2", 2);
+		var sale = new Transaction(false, LocalDateTime.of(2024, 1, 9, 12, 0), stock, 3, 6, 6, "sale", 1);
+		var buyback = new Transaction(true, LocalDateTime.of(2024, 1, 15, 12, 0), stock, 1, 4, 4, "buyback", 0);
+		var engine = new TaxEngine(List.of(cheaperBuy, dearerBuy, sale, buyback));
+
+		engine.calculateTaxFull();
+
+		// A gain of 1 and a loss of 6 net to a loss of 5. One third of 5 rounds up to 2 restricted units.
+		assertEquals(-3, engine.reports.get(2024).getTaxableNetGains());
+	}
+
+	@Test
+	void partialBuybackWithAnEarlierPurchaseRestrictionStopsTheCalculation() {
+		Stock stock = new Stock("Example", "ISIN");
+		var oldBuy = new Transaction(true, LocalDateTime.of(2023, 11, 1, 12, 0), stock, 1, 100_000, 100_000, "old-buy", 3);
+		var recentBuy = new Transaction(true, LocalDateTime.of(2023, 12, 30, 12, 0), stock, 1,
+				150_000, 150_000, "recent-buy", 2);
+		var sale = new Transaction(false, LocalDateTime.of(2024, 1, 9, 12, 0), stock, 2, 50_000, 50_000, "sale", 1);
+		var buyback = new Transaction(true, LocalDateTime.of(2024, 1, 15, 12, 0), stock, 1, 30_000, 30_000, "buyback", 0);
+		var engine = new TaxEngine(List.of(oldBuy, recentBuy, sale, buyback));
+
+		IllegalArgumentException error = assertThrows(IllegalArgumentException.class, engine::calculateTaxFull);
+
+		assertTrue(error.getMessage().contains("Partial four-week buyback overlaps a loss already partly restricted"));
+		assertTrue(engine.reports.isEmpty());
 	}
 
 	@Test
