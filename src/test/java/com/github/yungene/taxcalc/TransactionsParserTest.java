@@ -78,8 +78,9 @@ public class TransactionsParserTest {
 				LocalDateTime.of(2023, 4, 11, 14, 5),
 				new Stock("F&C INVESTMENT TRUST PLC", "GB0003466074"),
 				70,
-				(long)Math.ceil(733_63_00L/70),
-				(long)Math.ceil(728_73_00L/70),
+				104_804, // EUR 10.4804 gross per share, truncated to four decimal places.
+				104_104,
+				728_73_00,
 				"f0eda334-4321-1234-88ec-b20fcbef968a",
 				0
 				);
@@ -109,6 +110,89 @@ public class TransactionsParserTest {
 		assertEquals(1, txsOut.size());
 		assertEquals(tx1, txsOut.get(0));
 	}
+
+	// TODO: split the test into parser test and engine test
+	@Test
+	void feesCanTurnSaleProceedsIntoAnOutflow() throws IOException {
+		// Selling two shares brings in EUR 1.00 before EUR 1.10006 in fees, leaving a net payment of EUR 0.10006.
+		String rows = String.join(newLineSep, csvHeader,
+				"09-01-2024,12:00,Example,ISIN,IRL,XMSM,-2,0.50,EUR,1,EUR,1,,0,-1.10006,-0.10006,sale",
+				"01-12-2023,12:00,Example,ISIN,IRL,XMSM,1,1,EUR,-1,EUR,-1,,0,0,-1,buy2",
+				"01-11-2023,12:00,Example,ISIN,IRL,XMSM,1,1,EUR,-1,EUR,-1,,0,0,-1,buy1");
+		List<Transaction> trades = new TransactionsParser().parseCsv(new StringReader(rows));
+		Transaction sale = trades.get(0);
+		// The share quantity still identifies a sale. The net total rounds to EUR -0.1001,
+		// and the displayed per-share magnitude truncates to EUR 0.0500.
+		assertTrue(sale.isSell());
+		assertEquals(-1_001, sale.getNetAmountEur());
+		assertEquals(500, sale.getEuroTotalPrice());
+
+		TaxEngine engine = new TaxEngine(trades);
+		engine.calculateTaxFull();
+
+		TaxReport report = engine.reports.get(2024);
+		// Each match consumes one EUR 1.00 purchase. The second match takes the extra EUR 0.0001 of outflow.
+		assertEquals(-500, report.sales.get(0).getProceeds());
+		assertEquals(-501, report.sales.get(1).getProceeds());
+		assertEquals(-1_001, report.getTotalSales());
+		// Subtract EUR 2.00 of purchase basis from the negative proceeds to get a EUR 2.1001 loss.
+		assertEquals(-21_001, report.getTaxableNetGains());
+	}
+
+	@Test
+	void rejectsBrokerTotalOutsideLongRange() {
+		String rows = String.join(newLineSep, csvHeader,
+				"09-01-2024,12:00,Example,ISIN,IRL,XMSM,-1,1,EUR,1,EUR,1,,0,0,922337203685477.5808,sale");
+
+		assertThrows(ArithmeticException.class, () -> new TransactionsParser().parseCsv(new StringReader(rows)));
+	}
+
+	@Test
+	void feeInclusiveAmountsReconcileAcrossLotsAndAPartialBuyback() throws IOException {
+		// The January sale brings in EUR 19.50 gross and EUR 18.0001 after fees. One share is bought back six days later.
+		String rows = String.join(newLineSep, csvHeader,
+				"15-03-2024,12:00,Example,ISIN,IRL,XMSM,-1,9.0001,EUR,9.0001,EUR,9.0001,,0,0,9.0001,final-sale",
+				"15-01-2024,12:00,Example,ISIN,IRL,XMSM,1,4,EUR,-4,EUR,-4,,0,0,-4,buyback",
+				"09-01-2024,12:00,Example,ISIN,IRL,XMSM,-3,6.50,EUR,19.50,EUR,19.50,,0,-1.4999,18.0001,sale",
+				"01-12-2023,12:00,Example,ISIN,IRL,XMSM,3,8.50,EUR,-25.50,EUR,-25.50,,0,-1.5002,-27.0002,buy2",
+				"01-11-2023,12:00,Example,ISIN,IRL,XMSM,1,4.50,EUR,-4.50,EUR,-4.50,,0,-0.50,-5,buy1");
+		List<Transaction> trades = new TransactionsParser().parseCsv(new StringReader(rows));
+		// The December lot costs EUR 27.0002 after fees, including the EUR 0.0002 beyond whole cents.
+		assertEquals(-270_002, trades.get(3).getNetAmountEur());
+		TaxEngine engine = new TaxEngine(trades);
+
+		engine.calculateTaxFull();
+
+		TaxReport report = engine.reports.get(2024);
+		assertEquals(3, report.sales.size());
+		SellReport firstMatch = report.sales.get(0);
+		SellReport secondMatch = report.sales.get(1);
+		SellReport finalMatch = report.sales.get(2);
+
+		// FIFO takes one share from the November lot first. One third of the sale proceeds truncates to EUR 6.0000.
+		assertEquals(60_000, firstMatch.getProceeds());
+		assertEquals(50_000, firstMatch.getBasis());
+		// The next two shares receive the remaining EUR 12.0001 in proceeds. Two thirds of the December cost
+		// truncates to EUR 18.0001 of basis.
+		assertEquals(120_001, secondMatch.getProceeds());
+		assertEquals(180_001, secondMatch.getBasis());
+
+		// By March the December purchase and January buyback are both outside the recent-purchase window.
+		// FIFO sells the December lot's last share first.
+		// Its remaining EUR 9.0001 of basis exactly matches the March sale proceeds.
+		assertEquals("buy2", finalMatch.getBuyTransaction().getOrderId());
+		assertEquals(90_001, finalMatch.getBasis());
+		assertEquals(0, finalMatch.getNetGains());
+		// Annual proceeds are EUR 18.0001 in January plus EUR 9.0001 in March.
+		assertEquals(270_002, report.getTotalSales());
+
+		// The January matches gain EUR 1.0000 and lose EUR 6.0000. The buyback restricts one third of the EUR 5.0000 net
+		// loss, rounded up to EUR 1.6667. One restriction leaves EUR 3.3333 of allowable loss.
+		assertEquals(-33_333, report.getTaxableNetGains());
+		String output = report.prettyPrint();
+		assertTrue(output.contains("Shares bought back 1 of 3. Restricted loss €1.6667."));
+		assertEquals(1, output.split("Restricted loss", -1).length - 1);
+	}
 	
 	@Test
 	public void testParseCsvMultiLine() throws IOException {
@@ -127,8 +211,9 @@ public class TransactionsParserTest {
 				LocalDateTime.of(2023, 4, 11, 14, 5),
 				new Stock("F&C INVESTMENT TRUST PLC", "GB0003466074"),
 				70,
-				(long)Math.ceil(733_63_00L/70),
-				(long)Math.ceil(728_73_00L/70),
+				104_804,
+				104_104,
+				728_73_00,
 				"f0eda334-4321-1234-88ec-b20fcbef968a",
 				1
 				);
@@ -163,8 +248,9 @@ public class TransactionsParserTest {
 				LocalDateTime.of(2026, 5, 11, 0, 0),
 				new Stock("F&C INVESTMENT TRUST PLC", "GB0003466074"),
 				80,
-				(long) Math.ceil(1216_14_00L / 80),
-				(long) Math.ceil(1216_14_00L / 80),
+				1216_14_00L / 80,
+				1216_14_00L / 80,
+				1216_14_00,
 				"",
 				0
 				);
@@ -175,6 +261,7 @@ public class TransactionsParserTest {
 				320,
 				1216_14_00L / 320,
 				1216_14_00L / 320,
+				-1216_14_00,
 				"",
 				1
 				);

@@ -180,20 +180,18 @@ class TransactionsParser {
 	private Transaction toTransaction(DegiroRow row) {
 		boolean isBuy = row.signedQuantity >= 0;
 		int quantity = Math.abs(row.signedQuantity);
-		long euroValue = decimalStringToLong(row.valueEur.toPlainString());
-		long euroTotalValue = decimalStringToLong(row.totalValueEur.toPlainString());
-		// DeGiro provides EUR value; retain the existing conservative rounding policy.
-		long euroPrice = roundWorstCase(euroValue / row.signedQuantity, isBuy);
-		long euroTotalPrice = roundWorstCase(euroTotalValue / row.signedQuantity, isBuy);
+		if (quantity <= 0) {
+			throw new IllegalArgumentException("Unsupported DeGiro trade quantity " + row.signedQuantity + " for " + row.isin);
+		}
+		long euroValue = toStoredUnits(row.valueEur);
+		long netAmountEur = toStoredUnits(row.totalValueEur);
+		long euroPrice = Transaction.displayUnitPrice(euroValue, quantity);
+		long euroTotalPrice = Transaction.displayUnitPrice(netAmountEur, quantity);
 		return new Transaction(isBuy, row.datetime, new Stock(row.productName, row.isin), quantity,
-				Math.abs(euroPrice), Math.abs(euroTotalPrice), row.orderId, row.seqNum);
+				euroPrice, euroTotalPrice, netAmountEur, row.orderId, row.seqNum);
 	}
 
-	static long decimalStringToLong(String val) {
-		return new BigDecimal(val).setScale(4, RoundingMode.HALF_UP).unscaledValue().longValueExact();
-	}
-
-	static long roundWorstCase(double val, boolean isBuy) {
-		return isBuy ? (long) Math.floor(val) : (long) Math.ceil(val);
+	private static long toStoredUnits(BigDecimal value) {
+		return value.setScale(4, RoundingMode.HALF_UP).unscaledValue().longValueExact();
 	}
 }

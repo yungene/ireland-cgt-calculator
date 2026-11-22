@@ -21,6 +21,12 @@ The similarity is that in both cases if I re-acquire the shares, then I can offs
 Example on Revenue states that loss on sale after purchase within 28 days cannot be used to offset other gains. However, in the Tax Consolidation Act (1997), Section 581 it does not say anything about it. It just says that for sale we should first sale any shares purchased in that last 4 weeks, and then use standard FIFO. It also says that we cannot use loss for offseting if we re-acquire shares within 28 days with exception of offsetting future gains by the same shares. I am confused by this, but I have zero experience with taxes, so I make this calculator to benefit Revenue when in doubt.
 
 
+### How the calculator applies the four-week rules
+
+The calculator matches a sale to earlier purchases within the four-week window first. It uses LIFO for those purchases by default, or FIFO with `--fifo-four-week-rule`. It uses FIFO for any shares matched to older purchases.
+
+The calculator checks later purchases for a buyback within 28 days. For a partial buyback, it restricts the same fraction of the whole sale’s net loss as the fraction of shares bought back. With no buyback, the full loss remains available to offset gains, even when the sale matched recent purchases.
+
 ### 4 week rule in the Taxes Consolidation Act
 
 - (1) covers that FIFO is adjusted when disposing shares within 4 weeks of purchase.

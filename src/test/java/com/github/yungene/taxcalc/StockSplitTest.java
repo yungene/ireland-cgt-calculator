@@ -2,7 +2,6 @@ package com.github.yungene.taxcalc;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -62,7 +61,7 @@ class StockSplitTest {
         assertEquals(320, buy.getQuantity());
         // 104_960 / 4
         assertEquals(26_240, buy.getEuroTotalPrice());
-        assertEquals(BigInteger.valueOf(80L * 104_960), buy.getTotalBasis());
+        assertEquals(80L * 104_960, buy.getTotalBasis());
         // 100 * (30_000 - 26_240)
         assertEquals(376_000, engine.reports.get(2024).sales.get(0).getNetGains());
         // 220 * (30_000 - 26_240) for the rest of the lot.
@@ -112,7 +111,7 @@ class StockSplitTest {
         // The actions in date order multiply the count by 2, 3, 1, and 2.
         assertEquals(120, buy.getQuantity());
         // The original 10 * 120_000 basis is spread over 120 shares, matching the 10_000 sale price.
-        assertEquals(BigInteger.valueOf(1_200_000), buy.getTotalBasis());
+        assertEquals(1_200_000, buy.getTotalBasis());
         assertEquals(LocalDateTime.of(2024, 1, 1, 12, 0), buy.getDatetime());
         assertEquals(4, buy.getSplitAdjustments().size());
         assertEquals(0, engine.reports.get(2024).getTaxableNetGains());
@@ -292,7 +291,7 @@ class StockSplitTest {
         assertEquals(0, engine.reports.get(2024).getTaxableNetGains());
         // The full buyback lot doubles from 4 to 8 shares and keeps its 4 * 30_000 basis.
         assertEquals(8, workingLot(engine, beforeSplit).getQuantity());
-        assertEquals(BigInteger.valueOf(120_000), workingLot(engine, beforeSplit).getTotalBasis());
+        assertEquals(120_000, workingLot(engine, beforeSplit).getTotalBasis());
     }
 
     @Test void partiallyCoveredLossRejectsTheRemainingBuybackAcrossTheSplit() throws Exception {
@@ -416,6 +415,21 @@ class StockSplitTest {
         assertTrue(buy.getSplitAdjustments().isEmpty());
     }
 
+    @Test void splitRejectsAmountOverflowWithoutAdjustingAnyLot() throws Exception {
+        Transaction validLot = buy(2024, 1, 1, "OLD", 2, 10_000, 1);
+        Transaction invalidLot = new Transaction(true, LocalDateTime.of(2024, 1, 2, 12, 0),
+                validLot.getStock(), 2, Long.MAX_VALUE / 2 + 1, Long.MAX_VALUE / 2, "", 0);
+        TaxEngine engine = new TaxEngine(List.of(validLot, invalidLot), registry("2024-01-10", "OLD", "NEW", 2, 1));
+
+        assertThrows(ArithmeticException.class, engine::calculateTaxFull);
+
+        assertTrue(engine.reports.isEmpty());
+        for (Transaction lot : engine.transactions) {
+            assertEquals(2, lot.getQuantity());
+            assertTrue(lot.getSplitAdjustments().isEmpty());
+        }
+    }
+
     @Test void registryRejectsMalformedRows() {
         for (String row : List.of("2024-01-10,OLD,NEW", "2024-02-30,OLD,NEW,2,1", "2024-01-10,OLD,NEW,no-ratio,1",
                 "2024-01-10,OLD,NEW,0,1", "2024-01-10,OLD,NEW,NaN,1")) {
@@ -524,7 +538,7 @@ class StockSplitTest {
         buy = workingLot(engine, buy);
         // A single new share takes all 3 * 100_000 of the original basis and sells at that price.
         assertEquals(1, buy.getQuantity());
-        assertEquals(BigInteger.valueOf(300_000), buy.getTotalBasis());
+        assertEquals(300_000, buy.getTotalBasis());
         assertEquals(0, engine.reports.get(2024).getTaxableNetGains());
     }
 
@@ -549,7 +563,7 @@ class StockSplitTest {
         // The 3-for-2 split spreads 20_000 of basis over 3 shares. The displayed per-share basis truncates to 6_666.
         assertEquals(3, buy.getQuantity());
         assertEquals(6_666, buy.getEuroTotalPrice());
-        assertEquals(BigInteger.valueOf(20_000), buy.getTotalBasis());
+        assertEquals(20_000, buy.getTotalBasis());
         assertEquals(10_000, buy.getSplitAdjustments().get(0).unitBasisBefore);
         assertEquals(6_666, buy.getSplitAdjustments().get(0).unitBasisAfter);
         TaxReport report = engine.reports.get(2024);

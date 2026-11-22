@@ -1,51 +1,41 @@
 package com.github.yungene.taxcalc;
 
-import java.math.BigInteger;
-
 public class SellReport {
-	// Report is associated with a single stock type
-	Stock stock;
-	// Report is associated with a single sell transaction
-	Transaction originalSellTransaction;
-	// The portion of the sale matched to this purchase lot.
-	Transaction sellTrasaction;
+	final Stock stock;
+	final Transaction originalSellTransaction;
+	// The portions of the sale and the purchase lot matched to one another.
+	final Transaction sellTrasaction;
+	private final Transaction buyTransaction;
+	private final long proceeds;
+	private final long basis;
+	private final long netGains;
 
-	// Each share sold has a corresponding buy transaction. This lists all the buy transactions.
-	// Note that transactions here can be "partial" when we sell less than what was originally bought in the buy transaction.
-	// This means that quantity of buy is adjusted to match the sell.
-	// Sum of all quantities bought should be the same as what was sold.
-	private Transaction buyTransaction;
-	private long netGains = 0;
-	
-	public SellReport(Stock stock, Transaction originalSellTransaction) {
-		this.stock = stock;
-		this.originalSellTransaction = originalSellTransaction;
-	}
-	
-	
-	public SellReport(Stock stock, Transaction originalSellTransaction, Transaction sellTrasaction,
+	public SellReport(Stock stock, Transaction originalSellTransaction, Transaction sellTransaction,
 			Transaction buyTransaction) {
-		super();
 		this.stock = stock;
 		this.originalSellTransaction = originalSellTransaction;
-		this.sellTrasaction = sellTrasaction;
+		this.sellTrasaction = sellTransaction;
 		this.buyTransaction = buyTransaction;
+		this.proceeds = sellTransaction.getNetAmountEur();
+		this.basis = buyTransaction.getTotalBasis();
+		this.netGains = Math.subtractExact(proceeds, basis);
 	}
 
-	private long calculateNetGains() {
-		BigInteger proceeds = BigInteger.valueOf(originalSellTransaction.getEuroTotalPrice())
-				.multiply(BigInteger.valueOf(buyTransaction.getQuantity()));
-		this.netGains = proceeds.subtract(buyTransaction.getTotalBasis()).longValueExact();
-		return this.netGains;
+	/** Returns the signed, fee-inclusive proceeds in units of EUR 0.0001. */
+	public long getProceeds() {
+		return proceeds;
+	}
+
+	/**
+	 * Returns the acquisition cost allocated to the shares sold, including purchase fees,
+	 * in units of EUR 0.0001. Subtract this amount from net sale proceeds to calculate the gain or loss.
+	 */
+	public long getBasis() {
+		return basis;
 	}
 
 	public long getNetGains() {
-		return this.netGains;
-	}
-
-	public void setBuyTransaction(Transaction buyTx) {
-		this.buyTransaction = buyTx;
-		this.calculateNetGains();
+		return netGains;
 	}
 
 	Transaction getBuyTransaction() {
@@ -54,9 +44,8 @@ public class SellReport {
 
 	@Override
 	public String toString() {
-		return "SellReport [stock=" + stock + ", netGains=" + netGains + ", sellTrasaction=" + sellTrasaction
+		return "SellReport [stock=" + stock + ", proceeds=" + proceeds + ", basis=" + basis
+				+ ", netGains=" + netGains + ", sellTrasaction=" + sellTrasaction
 				+ ", buyTransaction=" + buyTransaction + ", originalSellTransaction=" + originalSellTransaction + "]";
 	}
-	
-	
 }

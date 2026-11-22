@@ -135,6 +135,7 @@ public class TaxEngine {
 	private void recordSale(Transaction sale, StockState state, TaxReport report) {
 		// netGain is the signed result of the whole sale before any buyback restriction.
 		BigInteger netGain = BigInteger.ZERO;
+		long allocatedProceeds = 0;
 		int quantity = sale.getQuantity();
 		while (quantity > 0) {
 			// Use purchases from the preceding four weeks first, then use FIFO for older lots.
@@ -147,11 +148,17 @@ public class TaxEngine {
 			Transaction buy = fifo ? buyLots.getFirst() : buyLots.getLast();
 			int matchedQuantity = Math.min(quantity, buy.getQuantity());
 			Transaction matched = takeBuy(buyLots, matchedQuantity, fifo);
-			if (matchedQuantity == 0) continue;
-			SellReport portion = salePortion(sale, matched);
+			quantity -= matchedQuantity;
+			// Difference of cumulative allocations from the original sale. The final allocation
+			// reaches the full proceeds even when the per-share amount is not an integer.
+			long cumulativeProceeds = sale.netAmountForQuantity(sale.getQuantity() - quantity);
+			long proceeds = Math.subtractExact(cumulativeProceeds, allocatedProceeds);
+			allocatedProceeds = cumulativeProceeds;
+			Transaction matchedSale = matchedQuantity == sale.getQuantity() ? sale
+					: sale.copyWithAllocatedNetAmount(matchedQuantity, proceeds);
+			SellReport portion = new SellReport(sale.getStock(), sale, matchedSale, matched);
 			report.sales.add(portion);
 			netGain = netGain.add(BigInteger.valueOf(portion.getNetGains()));
-			quantity -= matchedQuantity;
 		}
 		// A sale with no overall loss leaves its potential buybacks available for other sales.
 		if (netGain.signum() >= 0) return;
@@ -172,17 +179,9 @@ public class TaxEngine {
 		// Apply the buyback fraction to the whole sale loss. Adding sharesSold - 1 before integer division
 		// rounds the restriction up to the next 1/10,000 euro when there is a remainder.
 		BigInteger sharesSold = BigInteger.valueOf(sale.getQuantity());
-		BigInteger buybackRestrictedLoss = saleLoss.multiply(BigInteger.valueOf(sharesBoughtBack))
-				.add(sharesSold.subtract(BigInteger.ONE)).divide(sharesSold);
+		long buybackRestrictedLoss = saleLoss.multiply(BigInteger.valueOf(sharesBoughtBack))
+				.add(sharesSold.subtract(BigInteger.ONE)).divide(sharesSold).longValueExact();
 		report.addBuybackRestriction(sale, sharesBoughtBack, buybackRestrictedLoss);
-	}
-
-	private static SellReport salePortion(Transaction sale, Transaction matched) {
-		SellReport saleReport = new SellReport(sale.getStock(), sale);
-		int quantity = matched.getQuantity();
-		saleReport.sellTrasaction = quantity == sale.getQuantity() ? sale : sale.copyWithNewQuantity(quantity);
-		saleReport.setBuyTransaction(matched);
-		return saleReport;
 	}
 
 	/** Takes the matched shares and returns any unsold shares to the same end of the queue. */

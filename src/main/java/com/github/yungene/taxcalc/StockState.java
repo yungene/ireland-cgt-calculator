@@ -31,9 +31,7 @@ public class StockState {
 
 	void addFutureBuy(Transaction buy) {
 		futureBuys.addLast(buy);
-		if (buy.getQuantity() > 0) {
-			availableReacquisitions.addLast(new Reacquisition(buy));
-		}
+		availableReacquisitions.addLast(new Reacquisition(buy));
 	}
 
 	void addShareCountChange(LocalDate date) {
@@ -93,12 +91,12 @@ public class StockState {
 		for (Deque<Transaction> queue : List.of(futureBuys, fourWeeksBuys, oldBuys)) {
 			for (Transaction tx : queue) {
 				if (tx.getDatetime().isBefore(effectiveTime)) {
-					tx.quantityAfterSplit(action);
+					tx.validateSplit(action);
 					affectedLots.add(tx);
 				}
 			}
 		}
-		// Adjust lots only after every affected quantity has passed validation.
+		// Adjust lots only after every affected lot has passed validation.
 		for (Transaction lot : affectedLots) {
 			lot.applySplit(action);
 		}

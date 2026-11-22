@@ -2,6 +2,7 @@ package com.github.yungene.taxcalc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.LocalDateTime;
@@ -10,6 +11,64 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 public class TaxEngineTest {
+
+	@Test
+	void allocatesAmountsWhenTheIntermediateProductExceedsLongRange() {
+		Stock stock = new Stock("Example", "ISIN");
+		long unit = 1_000_000_000_000_000_000L;
+		var firstBuy = new Transaction(true, LocalDateTime.of(2024, 1, 1, 12, 0), stock, 2,
+				unit, unit, "buy1", 3);
+		var secondBuy = new Transaction(true, LocalDateTime.of(2024, 1, 2, 12, 0), stock, 3,
+				2 * unit, 2 * unit, -(6 * unit + 1), "buy2", 2);
+		var sale = new Transaction(false, LocalDateTime.of(2024, 3, 1, 12, 0), stock, 4,
+				3 * unit / 2, 3 * unit / 2, 6 * unit + 1, "sale", 1);
+		var finalSale = new Transaction(false, LocalDateTime.of(2024, 3, 2, 12, 0), stock, 1,
+				2 * unit + 1, 2 * unit + 1, "final-sale", 0);
+		TaxEngine engine = new TaxEngine(List.of(firstBuy, secondBuy, sale, finalSale));
+
+		engine.calculateTaxFull();
+
+		TaxReport report = engine.reports.get(2024);
+		// Allocating two shares multiplies both original totals by two before division.
+		assertEquals(3 * unit, report.sales.get(0).getProceeds());
+		assertEquals(3 * unit + 1, report.sales.get(1).getProceeds());
+		assertEquals(4 * unit, report.sales.get(1).getBasis());
+		assertEquals(2 * unit + 1, report.sales.get(2).getBasis());
+		assertEquals(8 * unit + 2, report.getTotalSales());
+		assertEquals(1, report.getTaxableNetGains());
+	}
+
+	@Test
+	void annualSubtotalsCanExceedLongRangeBeforeOffsettingAmounts() {
+		Stock stock = new Stock("Example", "ISIN");
+		var buy = new Transaction(true, LocalDateTime.of(2024, 1, 1, 12, 0), stock, 3, 0, 0, "buy", 3);
+		var firstSale = new Transaction(false, LocalDateTime.of(2024, 3, 1, 12, 0), stock, 1,
+				Long.MAX_VALUE, Long.MAX_VALUE, "sale1", 2);
+		var secondSale = new Transaction(false, LocalDateTime.of(2024, 3, 2, 12, 0), stock, 1, 1, 1, "sale2", 1);
+		var finalSale = new Transaction(false, LocalDateTime.of(2024, 3, 3, 12, 0), stock, 1, 1, 1, -1, "sale3", 0);
+		TaxEngine engine = new TaxEngine(List.of(buy, firstSale, secondSale, finalSale));
+
+		engine.calculateTaxFull();
+
+		TaxReport report = engine.reports.get(2024);
+		assertEquals(Long.MAX_VALUE, report.getTotalSales());
+		assertEquals(Long.MAX_VALUE, report.getTaxableNetGains());
+	}
+
+	@Test
+	void rejectsAnnualProceedsOutsideLongRangeEvenWhenGainsFit() {
+		Stock stock = new Stock("Example", "ISIN");
+		var buy = new Transaction(true, LocalDateTime.of(2024, 1, 1, 12, 0), stock, 1,
+				Long.MAX_VALUE, Long.MAX_VALUE, "buy", 3);
+		var secondBuy = new Transaction(true, LocalDateTime.of(2024, 1, 2, 12, 0), stock, 1, 1, 1, "buy2", 2);
+		var sale = new Transaction(false, LocalDateTime.of(2024, 3, 1, 12, 0), stock, 1,
+				Long.MAX_VALUE, Long.MAX_VALUE, "sale", 1);
+		var secondSale = new Transaction(false, LocalDateTime.of(2024, 3, 2, 12, 0), stock, 1, 1, 1, "sale2", 0);
+		TaxEngine engine = new TaxEngine(List.of(buy, secondBuy, sale, secondSale));
+
+		assertThrows(ArithmeticException.class, engine::calculateTaxFull);
+		assertTrue(engine.reports.isEmpty());
+	}
 
 	@Test
 	void summaryRoundsAfterAddingSubCentLosses() {
