@@ -14,7 +14,7 @@ public class TaxEngine {
 	public final static double TAX_EXEMPTION = 1270;
 	public final static int FOUR_WEEK_RULE_DAYS = 28;
 
-	List<Transaction> transactions;
+	private final List<Transaction> transactions;
 	Map<Integer, TaxReport> reports;
 	// For cost basis, use FIFO for recent purchases when true. Otherwise use LIFO for those lots.
 	final boolean fifoFourWeekRule;
@@ -35,11 +35,7 @@ public class TaxEngine {
 	}
 
 	public TaxEngine(List<Transaction> transactions, CorporateActionRegistry corporateActions, boolean fifoFourWeekRule) {
-		// Each calculation owns the lots it adjusts for splits.
-		this.transactions = new ArrayList<>(transactions.size());
-		for (Transaction transaction : transactions) {
-			this.transactions.add(transaction.copyWithNewQuantity(transaction.getQuantity()));
-		}
+		this.transactions = new ArrayList<>(transactions);
 		this.corporateActions = corporateActions;
 		this.fifoFourWeekRule = fifoFourWeekRule;
 		// Sort by datetime, or inverse seqNum for tie-breaker.
@@ -64,7 +60,7 @@ public class TaxEngine {
 		try {
 			reports.putAll(calculateReports());
 		} catch (RuntimeException e) {
-			// Splits may already have adjusted this engine's working lots.
+			// The failed run may have adjusted its working lots. Those lots and pending reports are discarded.
 			calculationFailure = e;
 			throw e;
 		}
@@ -76,6 +72,7 @@ public class TaxEngine {
 		actions.sort((a, b) -> a.effectiveDate.compareTo(b.effectiveDate));
 		Map<String, String> isinToAssetId = getIsinToAssetIdMap(actions);
 
+		// Each calculation owns the lots it adjusts for splits.
 		// Load purchases up front so a loss sale can look ahead for buybacks of the same asset.
 		Map<String, StockState> stockStates = new HashMap<>();
 		for (var tx : this.transactions) {
@@ -140,23 +137,26 @@ public class TaxEngine {
 		while (quantity > 0) {
 			// Use purchases from the preceding four weeks first, then use FIFO for older lots.
 			boolean recentBuy = !state.fourWeeksBuys.isEmpty();
-			Deque<Transaction> buyLots = recentBuy ? state.fourWeeksBuys : state.oldBuys;
+			Deque<OpenLot> buyLots = recentBuy ? state.fourWeeksBuys : state.oldBuys;
 			if (buyLots.isEmpty()) {
 				throw new IllegalStateException("Was not able to find enough buys to cover the sell. " + sale);
 			}
 			boolean fifo = !recentBuy || fifoFourWeekRule;
-			Transaction buy = fifo ? buyLots.getFirst() : buyLots.getLast();
+			OpenLot buy = fifo ? buyLots.getFirst() : buyLots.getLast();
 			int matchedQuantity = Math.min(quantity, buy.getQuantity());
-			Transaction matched = takeBuy(buyLots, matchedQuantity, fifo);
+			OpenLot.Match matched = buy.take(matchedQuantity);
+			// A partial match leaves the remaining shares at the same end of the queue.
+			if (buy.getQuantity() == 0) {
+				if (fifo) buyLots.removeFirst();
+				else buyLots.removeLast();
+			}
 			quantity -= matchedQuantity;
 			// Difference of cumulative allocations from the original sale. The final allocation
 			// reaches the full proceeds even when the per-share amount is not an integer.
 			long cumulativeProceeds = sale.netAmountForQuantity(sale.getQuantity() - quantity);
 			long proceeds = Math.subtractExact(cumulativeProceeds, allocatedProceeds);
 			allocatedProceeds = cumulativeProceeds;
-			Transaction matchedSale = matchedQuantity == sale.getQuantity() ? sale
-					: sale.copyWithAllocatedNetAmount(matchedQuantity, proceeds);
-			SellReport portion = new SellReport(sale.getStock(), sale, matchedSale, matched);
+			SellReport portion = new SellReport(sale, proceeds, matched);
 			report.sales.add(portion);
 			netGain = netGain.add(BigInteger.valueOf(portion.getNetGains()));
 		}
@@ -182,22 +182,6 @@ public class TaxEngine {
 		long buybackRestrictedLoss = saleLoss.multiply(BigInteger.valueOf(sharesBoughtBack))
 				.add(sharesSold.subtract(BigInteger.ONE)).divide(sharesSold).longValueExact();
 		report.addBuybackRestriction(sale, sharesBoughtBack, buybackRestrictedLoss);
-	}
-
-	/** Takes the matched shares and returns any unsold shares to the same end of the queue. */
-	private static Transaction takeBuy(Deque<Transaction> buyLots, int quantity, boolean fifo) {
-		Transaction buy = fifo ? buyLots.removeFirst() : buyLots.removeLast();
-		if (quantity < buy.getQuantity()) {
-			Transaction matched = buy.copyWithNewQuantity(quantity);
-			Transaction remainder = buy.remainingBuyLot(matched);
-			if (fifo) {
-				buyLots.addFirst(remainder);
-			} else {
-				buyLots.addLast(remainder);
-			}
-			return matched;
-		}
-		return buy;
 	}
 
 	// The oldest ISIN in each migration chain identifies the asset.

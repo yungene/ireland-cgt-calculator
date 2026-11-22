@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertIterableEquals;
 
 import java.time.LocalDateTime;
+import java.util.Deque;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 
@@ -25,24 +27,24 @@ public class StockStateTest {
 	
 		var txFuture = new Transaction(true, currTime.plusDays(1), stock, 3, 0, 0, "22", 22);
 		var txFuture2 = new Transaction(true, currTime.plusDays(3), stock, 3, 0, 0, "21", 21);
-		ss.oldBuys.add(txOld);
-		ss.fourWeeksBuys.add(txRecent);
+		ss.oldBuys.add(new OpenLot(txOld));
+		ss.fourWeeksBuys.add(new OpenLot(txRecent));
 		for (Transaction buy : List.of(tx, txFuture, txFuture2)) ss.addFutureBuy(buy);
 		
 		ss.syncQueues(tx);
-		assertIterableEquals(List.of(txOld), ss.oldBuys);
-		assertIterableEquals(List.of(txRecent, tx), ss.fourWeeksBuys);
+		assertIterableEquals(List.of(txOld), purchases(ss.oldBuys));
+		assertIterableEquals(List.of(txRecent, tx), purchases(ss.fourWeeksBuys));
 		assertIterableEquals(List.of(txFuture, txFuture2), ss.futureBuys);
 		
 		ss.syncQueues(txFuture);
-		assertIterableEquals(List.of(txOld, txRecent), ss.oldBuys);
-		assertIterableEquals(List.of(tx, txFuture), ss.fourWeeksBuys);
+		assertIterableEquals(List.of(txOld, txRecent), purchases(ss.oldBuys));
+		assertIterableEquals(List.of(tx, txFuture), purchases(ss.fourWeeksBuys));
 		assertIterableEquals(List.of(txFuture2), ss.futureBuys);
 		
 		var txSellFuture = new Transaction(false, txFuture2.getDatetime().plusDays(30), stock, 2, 0, 0, "4", 4);
 		ss.syncQueues(txSellFuture);
-		assertIterableEquals(List.of(txOld, txRecent, tx, txFuture, txFuture2), ss.oldBuys);
-		assertIterableEquals(List.of(), ss.fourWeeksBuys);
+		assertIterableEquals(List.of(txOld, txRecent, tx, txFuture, txFuture2), purchases(ss.oldBuys));
+		assertIterableEquals(List.of(), purchases(ss.fourWeeksBuys));
 		assertIterableEquals(List.of(), ss.futureBuys);
 	}
 	
@@ -65,22 +67,26 @@ public class StockStateTest {
 		assertEquals(20, ss.reserveReacquisition(tx, 20, deadline));
 		
 		ss.syncQueues(tx);
-		assertIterableEquals(List.of(), ss.oldBuys);
-		assertIterableEquals(List.of(tx2, tx), ss.fourWeeksBuys);
+		assertIterableEquals(List.of(), purchases(ss.oldBuys));
+		assertIterableEquals(List.of(tx2, tx), purchases(ss.fourWeeksBuys));
 		assertIterableEquals(List.of(reservedBuy, laterBuy), ss.futureBuys);
 		assertEquals(1, ss.reserveReacquisition(tx, 1, deadline));
 		
 		ss.syncQueues(reservedBuy);
-		assertIterableEquals(List.of(tx2), ss.oldBuys);
-		assertIterableEquals(List.of(tx, reservedBuy), ss.fourWeeksBuys);
+		assertIterableEquals(List.of(tx2), purchases(ss.oldBuys));
+		assertIterableEquals(List.of(tx, reservedBuy), purchases(ss.fourWeeksBuys));
+		assertEquals(3, ss.fourWeeksBuys.getLast().getQuantity());
 		assertIterableEquals(List.of(laterBuy), ss.futureBuys);
 		assertEquals(2, ss.reserveReacquisition(tx, 3, deadline));
 		
 		ss.syncQueues(laterBuy);
-		assertIterableEquals(List.of(tx2), ss.oldBuys);
-		assertIterableEquals(List.of(tx, reservedBuy, laterBuy), ss.fourWeeksBuys);
+		assertIterableEquals(List.of(tx2), purchases(ss.oldBuys));
+		assertIterableEquals(List.of(tx, reservedBuy, laterBuy), purchases(ss.fourWeeksBuys));
 		assertIterableEquals(List.of(), ss.futureBuys);
 		assertEquals(0, ss.reserveReacquisition(tx, 1, deadline));
 	}
 
+	private static List<Transaction> purchases(Deque<OpenLot> lots) {
+		return lots.stream().map(lot -> lot.source).collect(Collectors.toList());
+	}
 }

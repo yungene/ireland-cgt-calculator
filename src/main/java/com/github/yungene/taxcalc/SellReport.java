@@ -1,23 +1,24 @@
 package com.github.yungene.taxcalc;
 
+import java.util.List;
+
+/**
+ * Reports the portion of a sale matched to one purchase lot.
+ * A sale that draws from several lots produces one entry per lot, all referencing the same original sale.
+ * Each entry records its matched quantity, allocated proceeds, and acquisition cost.
+ */
 public class SellReport {
-	final Stock stock;
-	final Transaction originalSellTransaction;
-	// The portions of the sale and the purchase lot matched to one another.
-	final Transaction sellTrasaction;
-	private final Transaction buyTransaction;
+	private final Transaction originalSale;
+	private final OpenLot.Match matchedPurchase;
 	private final long proceeds;
 	private final long basis;
 	private final long netGains;
 
-	public SellReport(Stock stock, Transaction originalSellTransaction, Transaction sellTransaction,
-			Transaction buyTransaction) {
-		this.stock = stock;
-		this.originalSellTransaction = originalSellTransaction;
-		this.sellTrasaction = sellTransaction;
-		this.buyTransaction = buyTransaction;
-		this.proceeds = sellTransaction.getNetAmountEur();
-		this.basis = buyTransaction.getTotalBasis();
+	SellReport(Transaction originalSale, long proceeds, OpenLot.Match matchedPurchase) {
+		this.originalSale = originalSale;
+		this.matchedPurchase = matchedPurchase;
+		this.proceeds = proceeds;
+		this.basis = Math.negateExact(matchedPurchase.netAmount);
 		this.netGains = Math.subtractExact(proceeds, basis);
 	}
 
@@ -38,14 +39,28 @@ public class SellReport {
 		return netGains;
 	}
 
-	Transaction getBuyTransaction() {
-		return buyTransaction;
+	/**
+	 * Returns the original purchase with its broker quantity and amount.
+	 * See {@link #getMatchedPurchase()} for the portion used in this disposal and its split history.
+	 */
+	Transaction getSourcePurchase() {
+		return matchedPurchase.source;
+	}
+
+	OpenLot.Match getMatchedPurchase() {
+		return matchedPurchase;
+	}
+
+	int getSoldQuantity() {
+		return matchedPurchase.quantity;
 	}
 
 	@Override
 	public String toString() {
-		return "SellReport [stock=" + stock + ", proceeds=" + proceeds + ", basis=" + basis
-				+ ", netGains=" + netGains + ", sellTrasaction=" + sellTrasaction
-				+ ", buyTransaction=" + buyTransaction + ", originalSellTransaction=" + originalSellTransaction + "]";
+		String matchedSale = originalSale.formatAudit(getSoldQuantity(), originalSale.getEuroPrice(),
+				originalSale.getEuroTotalPrice(), proceeds, List.of());
+		return "SellReport [stock=" + originalSale.getStock() + ", proceeds=" + proceeds + ", basis=" + basis
+				+ ", netGains=" + netGains + ", sellTrasaction=" + matchedSale
+				+ ", buyTransaction=" + matchedPurchase + ", originalSellTransaction=" + originalSale + "]";
 	}
 }

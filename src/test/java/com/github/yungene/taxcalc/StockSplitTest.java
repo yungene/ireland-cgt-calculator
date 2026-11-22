@@ -44,8 +44,12 @@ class StockSplitTest {
                 unitValue, unitValue, "", seq);
     }
 
-    private static Transaction workingLot(TaxEngine engine, Transaction source) {
-        return engine.transactions.stream().filter(tx -> tx.getSeqNum() == source.getSeqNum()).findFirst().orElseThrow();
+    private static int totalSoldQuantity(List<SellReport> sales) {
+        return sales.stream().mapToInt(SellReport::getSoldQuantity).sum();
+    }
+
+    private static long totalBasis(List<SellReport> sales) {
+        return sales.stream().mapToLong(SellReport::getBasis).sum();
     }
 
     @Test void fourForOnePreservesAcquisitionAndMatchesAcrossIsins() throws Exception {
@@ -55,19 +59,22 @@ class StockSplitTest {
         Transaction sellRemainder = sell(2024, 2, 12, "NEW", 220, 30_000, -1);
         TaxEngine engine = new TaxEngine(List.of(buy, sell, sellRemainder), actions);
         engine.calculateTaxFull();
-        buy = workingLot(engine, buy);
-        assertEquals(2, engine.reports.get(2024).sales.size());
+        List<SellReport> sales = engine.reports.get(2024).sales;
+        assertEquals(2, sales.size());
+        SellReport firstDisposal = sales.get(0);
+        OpenLot.Match match = firstDisposal.getMatchedPurchase();
+        assertSame(buy, match.source);
         // 80 * 4
-        assertEquals(320, buy.getQuantity());
+        assertEquals(320, totalSoldQuantity(sales));
         // 104_960 / 4
-        assertEquals(26_240, buy.getEuroTotalPrice());
-        assertEquals(80L * 104_960, buy.getTotalBasis());
+        assertEquals(26_240, match.netUnitPrice);
+        assertEquals(80L * 104_960, totalBasis(sales));
         // 100 * (30_000 - 26_240)
-        assertEquals(376_000, engine.reports.get(2024).sales.get(0).getNetGains());
+        assertEquals(376_000, firstDisposal.getNetGains());
         // 220 * (30_000 - 26_240) for the rest of the lot.
-        assertEquals(827_200, engine.reports.get(2024).sales.get(1).getNetGains());
-        assertEquals(1, buy.getSplitAdjustments().size());
-        StockSplitAdjustment adjustment = buy.getSplitAdjustments().get(0);
+        assertEquals(827_200, sales.get(1).getNetGains());
+        assertEquals(1, match.splitAdjustments.size());
+        StockSplitAdjustment adjustment = match.splitAdjustments.get(0);
         assertEquals(LocalDate.of(2024, 1, 10), adjustment.effectiveDate);
         assertEquals("OLD", adjustment.oldIsin);
         assertEquals("NEW", adjustment.newIsin);
@@ -76,8 +83,8 @@ class StockSplitTest {
         assertEquals(320, adjustment.quantityAfter);
         assertEquals(104_960, adjustment.unitBasisBefore);
         assertEquals(26_240, adjustment.unitBasisAfter);
-        assertTrue(buy.toString().contains(adjustment.toString()));
-        assertTrue(engine.reports.get(2024).sales.get(0).toString().contains(adjustment.toString()));
+        assertTrue(match.toString().contains(adjustment.toString()));
+        assertTrue(firstDisposal.toString().contains(adjustment.toString()));
     }
 
     @Test void sameDayTradesUsePostSplitUnitsAndPreviousDaySaleIsNotAdjusted() throws Exception {
@@ -87,12 +94,22 @@ class StockSplitTest {
         Transaction sameDaySell = sell(2024, 1, 10, "NEW", 4, 100_000, 0);
         TaxEngine engine = new TaxEngine(List.of(buy, priorSell, sameDaySell), actions);
         engine.calculateTaxFull();
+        TaxReport report = engine.reports.get(2024);
+        List<SellReport> sales = report.sales;
+        assertEquals(2, sales.size());
+        SellReport beforeSplit = sales.get(0);
+        SellReport afterSplit = sales.get(1);
         // January 9 uses pre-split prices. 2 * (200_000 - 80_000) = 240_000.
-        assertEquals(24 * 10_000L, engine.reports.get(2024).sales.get(0).getNetGains());
+        assertEquals(24 * 10_000L, beforeSplit.getNetGains());
         // January 10 uses the halved basis. 4 * (100_000 - 40_000) = 240_000.
-        assertEquals(24 * 10_000L, engine.reports.get(2024).sales.get(1).getNetGains());
-        assertEquals(48 * 10_000L, engine.reports.get(2024).getTaxableNetGains());
-        assertEquals(2, engine.reports.get(2024).sales.size());
+        assertEquals(24 * 10_000L, afterSplit.getNetGains());
+        assertEquals(48 * 10_000L, report.getTaxableNetGains());
+        assertTrue(beforeSplit.getMatchedPurchase().splitAdjustments.isEmpty());
+        StockSplitAdjustment adjustment = afterSplit.getMatchedPurchase().splitAdjustments.get(0);
+        assertEquals(6, adjustment.quantityBefore);
+        assertEquals(12, adjustment.quantityAfter);
+        assertEquals(8, buy.getQuantity());
+        assertEquals(-640_000, buy.getNetAmountEur());
     }
 
     @Test void inPlaceSplitsCanRepeatAndComposeWithAnIsinMigration() throws Exception {
@@ -107,14 +124,17 @@ class StockSplitTest {
 
         engine.calculateTaxFull();
 
-        buy = workingLot(engine, buy);
+        TaxReport report = engine.reports.get(2024);
+        SellReport disposal = report.sales.get(0);
+        OpenLot.Match match = disposal.getMatchedPurchase();
         // The actions in date order multiply the count by 2, 3, 1, and 2.
-        assertEquals(120, buy.getQuantity());
+        assertEquals(120, match.quantity);
         // The original 10 * 120_000 basis is spread over 120 shares, matching the 10_000 sale price.
-        assertEquals(1_200_000, buy.getTotalBasis());
-        assertEquals(LocalDateTime.of(2024, 1, 1, 12, 0), buy.getDatetime());
-        assertEquals(4, buy.getSplitAdjustments().size());
-        assertEquals(0, engine.reports.get(2024).getTaxableNetGains());
+        assertEquals(1_200_000, disposal.getBasis());
+        assertEquals(LocalDateTime.of(2024, 1, 1, 12, 0), match.source.getDatetime());
+        assertEquals(4, match.splitAdjustments.size());
+        assertEquals(120, match.splitAdjustments.get(3).quantityAfter);
+        assertEquals(0, report.getTaxableNetGains());
     }
 
     @Test void inPlaceSplitRejectsBuybackOnItsEffectiveDate() throws Exception {
@@ -136,11 +156,12 @@ class StockSplitTest {
         Transaction withinWindowSell = sell(2024, 1, 20, "NEW", 20, 80_000, 0);
         TaxEngine engine = new TaxEngine(List.of(olderBuy, buy, withinWindowSell), actions);
         engine.calculateTaxFull();
+        TaxReport report = engine.reports.get(2024);
         // January 20 is 19 days after the January purchase. That lot takes priority over December's lot.
-        Transaction matched = engine.reports.get(2024).sales.get(0).getBuyTransaction();
-        assertEquals(buy.getDatetime(), matched.getDatetime());
+        Transaction sourcePurchase = report.sales.get(0).getSourcePurchase();
+        assertEquals(buy.getDatetime(), sourcePurchase.getDatetime());
         // The split halves the basis per share. 20 * (80_000 - 50_000) = 600_000.
-        assertEquals(600_000, engine.reports.get(2024).getTaxableNetGains());
+        assertEquals(600_000, report.getTaxableNetGains());
     }
 
     @Test void acquisitionOutsideTwentyEightDaysIsNotResetBySplit() throws Exception {
@@ -152,11 +173,12 @@ class StockSplitTest {
                 20, 80_000, 80_000, "", 0);
         TaxEngine engine = new TaxEngine(List.of(olderBuy, buy, sell), actions);
         engine.calculateTaxFull();
+        TaxReport report = engine.reports.get(2024);
         // January 30 is 29 days after the January purchase. The split preserves that acquisition date.
-        Transaction matched = engine.reports.get(2024).sales.get(0).getBuyTransaction();
-        assertEquals(olderBuy.getDatetime(), matched.getDatetime());
+        Transaction sourcePurchase = report.sales.get(0).getSourcePurchase();
+        assertEquals(olderBuy.getDatetime(), sourcePurchase.getDatetime());
         // Both purchases are outside the window, so FIFO takes December's lot. 20 * (80_000 - 60_000) = 400_000.
-        assertEquals(400_000, engine.reports.get(2024).getTaxableNetGains());
+        assertEquals(400_000, report.getTaxableNetGains());
     }
 
     @Test void buyOnSplitDateUsesPostSplitUnits() throws Exception {
@@ -166,17 +188,22 @@ class StockSplitTest {
         Transaction sell = sell(2024, 2, 12, "NEW", 25, 20_000, 0);
         TaxEngine engine = new TaxEngine(List.of(preSplitBuy, effectiveDateBuy, sell), actions);
         engine.calculateTaxFull();
-        preSplitBuy = workingLot(engine, preSplitBuy);
-        effectiveDateBuy = workingLot(engine, effectiveDateBuy);
-        assertEquals(20, preSplitBuy.getQuantity());
-        assertEquals(5, effectiveDateBuy.getQuantity());
-        assertTrue(effectiveDateBuy.getSplitAdjustments().isEmpty());
         List<SellReport> sales = engine.reports.get(2024).sales;
         assertEquals(2, sales.size());
+        SellReport olderDisposal = sales.get(0);
+        SellReport effectiveDateDisposal = sales.get(1);
+        OpenLot.Match olderMatch = olderDisposal.getMatchedPurchase();
+        OpenLot.Match effectiveDateMatch = effectiveDateDisposal.getMatchedPurchase();
+        assertSame(preSplitBuy, olderMatch.source);
+        assertSame(effectiveDateBuy, effectiveDateMatch.source);
+        assertEquals(20, olderMatch.quantity);
+        assertEquals(5, effectiveDateMatch.quantity);
+        assertEquals(20, olderMatch.splitAdjustments.get(0).quantityAfter);
+        assertTrue(effectiveDateMatch.splitAdjustments.isEmpty());
         // The older lot doubles to 20 shares at 50_000. The effective-date lot stays at 5 shares at 30_000.
         // Losses are 20 * (20_000 - 50_000) and 5 * (20_000 - 30_000).
-        assertEquals(-600_000, sales.get(0).getNetGains());
-        assertEquals(-50_000, sales.get(1).getNetGains());
+        assertEquals(-600_000, olderDisposal.getNetGains());
+        assertEquals(-50_000, effectiveDateDisposal.getNetGains());
     }
 
     @Test void splitRunsBeforeTradesAtMidnightAndSequenceBreaksTheTie() throws Exception {
@@ -193,14 +220,16 @@ class StockSplitTest {
 
         List<SellReport> sales = engine.reports.get(2024).sales;
         assertEquals(2, sales.size());
+        SellReport midnightMatch = sales.get(0);
+        SellReport olderMatch = sales.get(1);
         // Sequence puts the midnight buy before the sale. Its 2 shares gain 2 * (60_000 - 30_000).
-        assertSalePortion(sales.get(0), 2, 60_000);
-        assertEquals(midnightBuy.getSeqNum(), sales.get(0).getBuyTransaction().getSeqNum());
+        assertSalePortion(midnightMatch, 2, 60_000);
+        assertEquals(midnightBuy.getSeqNum(), midnightMatch.getSourcePurchase().getSeqNum());
         // The other 8 shares come from the older lot, doubled by the split. Gain is 8 * (60_000 - 50_000).
-        assertSalePortion(sales.get(1), 8, 80_000);
-        assertEquals(originalBuy.getSeqNum(), sales.get(1).getBuyTransaction().getSeqNum());
+        assertSalePortion(olderMatch, 8, 80_000);
+        assertEquals(originalBuy.getSeqNum(), olderMatch.getSourcePurchase().getSeqNum());
         assertEquals(2, midnightBuy.getQuantity());
-        assertTrue(midnightBuy.getSplitAdjustments().isEmpty());
+        assertTrue(midnightMatch.getMatchedPurchase().splitAdjustments.isEmpty());
     }
 
     @Test void exactTwentyEightDaySplitBoundaryIsIncluded() throws Exception {
@@ -212,8 +241,8 @@ class StockSplitTest {
         TaxEngine engine = new TaxEngine(List.of(olderBuy, buy, sell), actions);
         engine.calculateTaxFull();
         // The January 1 lot is still recent on January 29, including a purchase at midnight.
-        Transaction matched = engine.reports.get(2024).sales.get(0).getBuyTransaction();
-        assertEquals(buy.getDatetime(), matched.getDatetime());
+        Transaction sourcePurchase = engine.reports.get(2024).sales.get(0).getSourcePurchase();
+        assertEquals(buy.getDatetime(), sourcePurchase.getDatetime());
     }
 
     @Test void buybackAcrossShareCountChangeIsRejectedOnDayTwentyEight() throws Exception {
@@ -236,9 +265,10 @@ class StockSplitTest {
 
         engine.calculateTaxFull();
 
+        TaxReport report = engine.reports.get(2024);
         // February 7 is day 29, so the full loss of 10 * (50_000 - 100_000) remains allowable.
-        assertSalePortion(engine.reports.get(2024).sales.get(0), 10, -500_000);
-        assertEquals(-500_000, engine.reports.get(2024).getTaxableNetGains());
+        assertSalePortion(report.sales.get(0), 10, -500_000);
+        assertEquals(-500_000, report.getTaxableNetGains());
     }
 
     @Test void profitableSaleDoesNotTriggerCrossSplitBuybackError() throws Exception {
@@ -250,9 +280,10 @@ class StockSplitTest {
 
         engine.calculateTaxFull();
 
+        TaxReport report = engine.reports.get(2024);
         // The sale predates the split and gains 1 * (150_000 - 100_000).
-        assertSalePortion(engine.reports.get(2024).sales.get(0), 1, 50_000);
-        assertEquals(50_000, engine.reports.get(2024).getTaxableNetGains());
+        assertSalePortion(report.sales.get(0), 1, 50_000);
+        assertEquals(50_000, report.getTaxableNetGains());
     }
 
     @Test void netGainAcrossMultipleLotsLeavesTheBuybackForTheLaterLoss() throws Exception {
@@ -267,12 +298,13 @@ class StockSplitTest {
         engine.calculateTaxFull();
 
         TaxReport report = engine.reports.get(2024);
-        assertEquals(3, report.sales.size());
+        List<SellReport> sales = report.sales;
+        assertEquals(3, sales.size());
         // The first sale nets 20_000 from (160_000 - 200_000) + (160_000 - 100_000).
-        assertSalePortion(report.sales.get(0), 1, -40_000);
-        assertSalePortion(report.sales.get(1), 1, 60_000);
+        assertSalePortion(sales.get(0), 1, -40_000);
+        assertSalePortion(sales.get(1), 1, 60_000);
         // The one-share buyback covers the later loss of 50_000 - 100_000.
-        assertSalePortion(report.sales.get(2), 1, -50_000);
+        assertSalePortion(sales.get(2), 1, -50_000);
         assertEquals(20_000, report.getTaxableNetGains());
     }
 
@@ -282,16 +314,24 @@ class StockSplitTest {
         Transaction beforeSplit = buy(2024, 1, 9, "OLD", 4, 30_000, 1);
         CorporateActionRegistry actions = registry("2024-01-10", "OLD", "NEW", 2, 1);
         Transaction afterSplit = buy(2024, 1, 15, "NEW", 2, 25_000, 0);
-        TaxEngine engine = new TaxEngine(List.of(buy, loss, beforeSplit, afterSplit), actions);
+        // Sell the full adjusted buyback lot at cost to verify how many shares entered inventory.
+        Transaction saleOfBuyback = sell(2024, 1, 10, "NEW", 8, 15_000, -1);
+        TaxEngine engine = new TaxEngine(List.of(buy, loss, beforeSplit, afterSplit, saleOfBuyback), actions);
 
         engine.calculateTaxFull();
 
+        TaxReport report = engine.reports.get(2024);
+        List<SellReport> sales = report.sales;
+        assertEquals(2, sales.size());
         // Two shares from the January 9 buyback cover the entire loss of 2 * (50_000 - 100_000).
-        assertSalePortion(engine.reports.get(2024).sales.get(0), 2, -100_000);
-        assertEquals(0, engine.reports.get(2024).getTaxableNetGains());
+        assertSalePortion(sales.get(0), 2, -100_000);
+        assertEquals(0, report.getTaxableNetGains());
         // The full buyback lot doubles from 4 to 8 shares and keeps its 4 * 30_000 basis.
-        assertEquals(8, workingLot(engine, beforeSplit).getQuantity());
-        assertEquals(120_000, workingLot(engine, beforeSplit).getTotalBasis());
+        SellReport buybackDisposal = sales.get(1);
+        assertSalePortion(buybackDisposal, 8, 0);
+        assertSame(beforeSplit, buybackDisposal.getSourcePurchase());
+        assertEquals(120_000, buybackDisposal.getBasis());
+        assertEquals(8, buybackDisposal.getMatchedPurchase().splitAdjustments.get(0).quantityAfter);
     }
 
     @Test void partiallyCoveredLossRejectsTheRemainingBuybackAcrossTheSplit() throws Exception {
@@ -316,9 +356,10 @@ class StockSplitTest {
         engine.calculateTaxFull();
 
         TaxReport report = engine.reports.get(2024);
-        assertEquals(1, report.sales.size());
+        List<SellReport> sales = report.sales;
+        assertEquals(1, sales.size());
         // The split cuts basis to 50_000 per share. The buyback restricts 6/8 of the 200_000 loss.
-        assertSalePortion(report.sales.get(0), 8, -200_000);
+        assertSalePortion(sales.get(0), 8, -200_000);
         assertEquals(-50_000, report.getTaxableNetGains());
     }
 
@@ -333,11 +374,12 @@ class StockSplitTest {
         engine.calculateTaxFull();
 
         TaxReport report = engine.reports.get(2024);
-        assertEquals(2, report.sales.size());
+        List<SellReport> sales = report.sales;
+        assertEquals(2, sales.size());
         // The first sale claims all 5 buyback shares. Its loss is 5 * (60_000 - 100_000).
-        assertSalePortion(report.sales.get(0), 5, -200_000);
+        assertSalePortion(sales.get(0), 5, -200_000);
         // The second sale has no buyback shares left, so its loss of 5 * (50_000 - 100_000) counts.
-        assertSalePortion(report.sales.get(1), 5, -250_000);
+        assertSalePortion(sales.get(1), 5, -250_000);
         assertEquals(-250_000, report.getTaxableNetGains());
     }
 
@@ -351,7 +393,7 @@ class StockSplitTest {
     }
 
     private static void assertSalePortion(SellReport sale, int quantity, long gain) {
-        assertEquals(quantity, sale.sellTrasaction.getQuantity());
+        assertEquals(quantity, sale.getSoldQuantity());
         assertEquals(gain, sale.getNetGains());
     }
 
@@ -376,58 +418,82 @@ class StockSplitTest {
         TaxEngine engine = new TaxEngine(List.of(buy, sale), actions);
         engine.calculateTaxFull();
 
-        buy = workingLot(engine, buy);
-        // One new share takes the entire 4 * 40_000 basis. Selling at 200_000 gains 40_000.
-        assertEquals(1, buy.getQuantity());
-        assertEquals(160_000, buy.getEuroTotalPrice());
-        assertEquals(1, buy.getSplitAdjustments().size());
         TaxReport report = engine.reports.get(2024);
-        assertEquals(1, report.sales.size());
-        assertSalePortion(report.sales.get(0), 1, 40_000);
+        List<SellReport> sales = report.sales;
+        assertEquals(1, sales.size());
+        SellReport disposal = sales.get(0);
+        OpenLot.Match match = disposal.getMatchedPurchase();
+        // One new share takes the entire 4 * 40_000 basis. Selling at 200_000 gains 40_000.
+        assertEquals(1, match.quantity);
+        assertEquals(160_000, match.netUnitPrice);
+        assertEquals(1, match.splitAdjustments.size());
+        assertEquals(1, match.splitAdjustments.get(0).quantityAfter);
+        assertSalePortion(disposal, 1, 40_000);
         assertEquals(40_000, report.getTaxableNetGains());
     }
 
     @Test void failingSplitLeavesEveryLotUnchanged() throws Exception {
-        Transaction validLot = buy(2024, 1, 1, "OLD", 4, 10_000, 1);
-        Transaction invalidLot = buy(2024, 1, 2, "OLD", 3, 20_000, 0);
-        TaxEngine engine = new TaxEngine(List.of(validLot, invalidLot), registry("2024-01-10", "OLD", "NEW", 1, 2));
+        Transaction validBuy = buy(2024, 1, 1, "OLD", 4, 10_000, 1);
+        Transaction invalidBuy = buy(2024, 1, 2, "OLD", 3, 20_000, 0);
+        StockState state = inventory(validBuy, invalidBuy);
+        CorporateAction action = registry("2024-01-10", "OLD", "NEW", 1, 2).getActions().get(0);
 
         // The two lots would convert to 2 and 1.5 shares. The fractional lot blocks the entire split.
-        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, engine::calculateTaxFull);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> state.applySplit(action));
         assertTrue(error.getMessage().contains("fractional"));
-        validLot = workingLot(engine, validLot);
-        invalidLot = workingLot(engine, invalidLot);
-        assertEquals(4, validLot.getQuantity());
-        assertEquals(10_000, validLot.getEuroTotalPrice());
-        assertTrue(validLot.getSplitAdjustments().isEmpty());
-        assertEquals(3, invalidLot.getQuantity());
-        assertEquals(20_000, invalidLot.getEuroTotalPrice());
-        assertTrue(invalidLot.getSplitAdjustments().isEmpty());
+        assertUnadjusted(state.fourWeeksBuys.getFirst(), validBuy);
+        assertUnadjusted(state.fourWeeksBuys.getLast(), invalidBuy);
     }
 
     @Test void splitRejectsQuantityOverflowWithoutAdjustingTheLot() throws Exception {
         Transaction buy = buy(2024, 1, 1, "OLD", Integer.MAX_VALUE / 2 + 1, 10_000, 0);
-        TaxEngine engine = new TaxEngine(List.of(buy), registry("2024-01-10", "OLD", "NEW", 2, 1));
+        CorporateActionRegistry actions = registry("2024-01-10", "OLD", "NEW", 2, 1);
+        TaxEngine engine = new TaxEngine(List.of(buy), actions);
 
         IllegalArgumentException error = assertThrows(IllegalArgumentException.class, engine::calculateTaxFull);
         assertTrue(error.getMessage().contains("oversized share quantity"));
         assertEquals(Integer.MAX_VALUE / 2 + 1, buy.getQuantity());
-        assertTrue(buy.getSplitAdjustments().isEmpty());
+        assertTrue(engine.reports.isEmpty());
+
+        OpenLot lot = new OpenLot(buy);
+        CorporateAction split = actions.getActions().get(0);
+        assertThrows(IllegalArgumentException.class, () -> lot.applySplit(split));
+        assertUnadjusted(lot, buy);
     }
 
     @Test void splitRejectsAmountOverflowWithoutAdjustingAnyLot() throws Exception {
-        Transaction validLot = buy(2024, 1, 1, "OLD", 2, 10_000, 1);
-        Transaction invalidLot = new Transaction(true, LocalDateTime.of(2024, 1, 2, 12, 0),
-                validLot.getStock(), 2, Long.MAX_VALUE / 2 + 1, Long.MAX_VALUE / 2, "", 0);
-        TaxEngine engine = new TaxEngine(List.of(validLot, invalidLot), registry("2024-01-10", "OLD", "NEW", 2, 1));
+        Transaction validBuy = buy(2024, 1, 1, "OLD", 2, 10_000, 1);
+        Transaction invalidBuy = new Transaction(true, LocalDateTime.of(2024, 1, 2, 12, 0),
+                validBuy.getStock(), 2, Long.MAX_VALUE / 2 + 1, Long.MAX_VALUE / 2, "", 0);
+        CorporateActionRegistry actions = registry("2024-01-10", "OLD", "NEW", 2, 1);
+        TaxEngine engine = new TaxEngine(List.of(validBuy, invalidBuy), actions);
 
         assertThrows(ArithmeticException.class, engine::calculateTaxFull);
-
         assertTrue(engine.reports.isEmpty());
-        for (Transaction lot : engine.transactions) {
-            assertEquals(2, lot.getQuantity());
-            assertTrue(lot.getSplitAdjustments().isEmpty());
-        }
+
+        StockState state = inventory(validBuy, invalidBuy);
+        CorporateAction action = actions.getActions().get(0);
+        assertThrows(ArithmeticException.class, () -> state.applySplit(action));
+
+        assertUnadjusted(state.fourWeeksBuys.getFirst(), validBuy);
+        assertUnadjusted(state.fourWeeksBuys.getLast(), invalidBuy);
+    }
+
+    private static StockState inventory(Transaction first, Transaction second) {
+        StockState state = new StockState(first.getStock().getIsin());
+        state.addFutureBuy(first);
+        state.addFutureBuy(second);
+        state.syncQueues(second);
+        return state;
+    }
+
+    private static void assertUnadjusted(OpenLot lot, Transaction purchase) {
+        assertEquals(purchase.getQuantity(), lot.getQuantity());
+        OpenLot.Match match = lot.take(lot.getQuantity());
+        assertSame(purchase, match.source);
+        assertEquals(purchase.getNetAmountEur(), match.netAmount);
+        assertEquals(purchase.getEuroTotalPrice(), match.netUnitPrice);
+        assertTrue(match.splitAdjustments.isEmpty());
     }
 
     @Test void registryRejectsMalformedRows() {
@@ -491,11 +557,44 @@ class StockSplitTest {
             SellReport report = engine.reports.get(2024).sales.get(0);
             // One split halves the 60_000 basis. One share sold at 50_000 gains 20_000 in either run.
             assertSalePortion(report, 1, 20_000);
-            assertEquals(1, report.getBuyTransaction().getSplitAdjustments().size());
+            assertEquals(1, report.getMatchedPurchase().splitAdjustments.size());
             assertEquals(2, buy.getQuantity());
             assertEquals(60_000, buy.getEuroTotalPrice());
-            assertTrue(buy.getSplitAdjustments().isEmpty());
+            assertEquals(-120_000, buy.getNetAmountEur());
+            assertSame(buy, report.getSourcePurchase());
         }
+    }
+
+    @Test void tradesCanBeReusedAfterAFailedSplitFollowingAPartialSale() throws Exception {
+        Transaction buy = buy(2024, 1, 1, "OLD", 10, 1_000_000, 2);
+        Transaction partialSale = sell(2024, 2, 5, "OLD", 3, 1_000_000, 1);
+        Transaction finalSale = sell(2024, 5, 15, "NEW", 14, 500_000, 0);
+        List<Transaction> trades = List.of(finalSale, partialSale, buy);
+        String firstSplit = "2024-02-15,OLD,NEW,2,1";
+        TaxEngine failed = new TaxEngine(trades, registryRows(firstSplit, "2024-03-01,NEW,NEW,1,3"));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, failed::calculateTaxFull);
+        assertTrue(error.getMessage().contains("fractional"));
+        assertTrue(failed.reports.isEmpty());
+
+        TaxEngine engine = new TaxEngine(trades, registryRows(firstSplit));
+        engine.calculateTaxFull();
+
+        TaxReport report = engine.reports.get(2024);
+        List<SellReport> sales = report.sales;
+        assertEquals(2, sales.size());
+        SellReport partialDisposal = sales.get(0);
+        SellReport finalDisposal = sales.get(1);
+        assertEquals(3_000_000, partialDisposal.getBasis());
+        assertEquals(7_000_000, finalDisposal.getBasis());
+        assertEquals(0, report.getTaxableNetGains());
+        assertTrue(partialDisposal.getMatchedPurchase().splitAdjustments.isEmpty());
+        StockSplitAdjustment split = finalDisposal.getMatchedPurchase().splitAdjustments.get(0);
+        assertEquals(7, split.quantityBefore);
+        assertEquals(14, split.quantityAfter);
+        assertSame(buy, finalDisposal.getSourcePurchase());
+        assertEquals(10, buy.getQuantity());
+        assertEquals(-10_000_000, buy.getNetAmountEur());
     }
 
     @Test void registryRejectsACycleInAnIsinChain() {
@@ -520,11 +619,13 @@ class StockSplitTest {
 
         engine.calculateTaxFull();
 
-        buy = workingLot(engine, buy);
+        TaxReport report = engine.reports.get(2024);
+        OpenLot.Match match = report.sales.get(0).getMatchedPurchase();
         // 10_000 * 11 / 10 = 11_000 shares. The new basis of 110_000 * 10 / 11 matches the sale price.
-        assertEquals(11_000, buy.getQuantity());
-        assertEquals(100_000, buy.getEuroTotalPrice());
-        assertEquals(0, engine.reports.get(2024).getTaxableNetGains());
+        assertEquals(11_000, match.quantity);
+        assertEquals(100_000, match.netUnitPrice);
+        assertEquals(11_000, match.splitAdjustments.get(0).quantityAfter);
+        assertEquals(0, report.getTaxableNetGains());
     }
 
     @Test void shareCountsExpressOneForThreeExactly() throws Exception {
@@ -535,11 +636,13 @@ class StockSplitTest {
 
         engine.calculateTaxFull();
 
-        buy = workingLot(engine, buy);
+        TaxReport report = engine.reports.get(2024);
+        SellReport disposal = report.sales.get(0);
         // A single new share takes all 3 * 100_000 of the original basis and sells at that price.
-        assertEquals(1, buy.getQuantity());
-        assertEquals(300_000, buy.getTotalBasis());
-        assertEquals(0, engine.reports.get(2024).getTaxableNetGains());
+        assertEquals(1, disposal.getSoldQuantity());
+        assertEquals(300_000, disposal.getBasis());
+        assertEquals(1, disposal.getMatchedPurchase().splitAdjustments.get(0).quantityAfter);
+        assertEquals(0, report.getTaxableNetGains());
     }
 
     @Test void shareCountsMustBePositiveIntegers() {
@@ -559,18 +662,20 @@ class StockSplitTest {
 
         engine.calculateTaxFull();
 
-        buy = workingLot(engine, buy);
-        // The 3-for-2 split spreads 20_000 of basis over 3 shares. The displayed per-share basis truncates to 6_666.
-        assertEquals(3, buy.getQuantity());
-        assertEquals(6_666, buy.getEuroTotalPrice());
-        assertEquals(20_000, buy.getTotalBasis());
-        assertEquals(10_000, buy.getSplitAdjustments().get(0).unitBasisBefore);
-        assertEquals(6_666, buy.getSplitAdjustments().get(0).unitBasisAfter);
         TaxReport report = engine.reports.get(2024);
+        List<SellReport> sales = report.sales;
+        SellReport firstDisposal = sales.get(0);
+        OpenLot.Match match = firstDisposal.getMatchedPurchase();
+        // The 3-for-2 split spreads 20_000 of basis over 3 shares. The displayed per-share basis truncates to 6_666.
+        assertEquals(3, match.splitAdjustments.get(0).quantityAfter);
+        assertEquals(6_666, match.netUnitPrice);
+        assertEquals(20_000, totalBasis(sales));
+        assertEquals(10_000, match.splitAdjustments.get(0).unitBasisBefore);
+        assertEquals(6_666, match.splitAdjustments.get(0).unitBasisAfter);
         // First sale gains 10_000 - 6_666. The remaining basis is 20_000 - 6_666 = 13_334.
-        assertSalePortion(report.sales.get(0), 1, 3_334);
+        assertSalePortion(firstDisposal, 1, 3_334);
         // Final sale gains 2 * 10_000 - 13_334. Together the sales use the full 20_000 basis.
-        assertSalePortion(report.sales.get(1), 2, 6_666);
+        assertSalePortion(sales.get(1), 2, 6_666);
         assertEquals(10_000, report.getTaxableNetGains());
     }
 
@@ -590,21 +695,21 @@ class StockSplitTest {
         TaxEngine engine = new TaxEngine(List.of(buy, sell), actions);
         engine.calculateTaxFull();
 
-        buy = workingLot(engine, buy);
+        SellReport disposal = engine.reports.get(2024).sales.get(0);
+        OpenLot.Match match = disposal.getMatchedPurchase();
         // 10 * 2 * 3 = 60 shares with the original 1_000_000 basis. Per-share basis truncates to 16_666.
-        assertEquals(60, buy.getQuantity());
-        assertEquals(16_666, buy.getEuroTotalPrice());
-        assertEquals(2, buy.getSplitAdjustments().size());
-        assertEquals("A", buy.getSplitAdjustments().get(0).oldIsin);
-        assertEquals("B", buy.getSplitAdjustments().get(0).newIsin);
-        assertEquals(10, buy.getSplitAdjustments().get(0).quantityBefore);
-        assertEquals(20, buy.getSplitAdjustments().get(0).quantityAfter);
-        assertEquals("B", buy.getSplitAdjustments().get(1).oldIsin);
-        assertEquals("C", buy.getSplitAdjustments().get(1).newIsin);
-        assertEquals(20, buy.getSplitAdjustments().get(1).quantityBefore);
-        assertEquals(60, buy.getSplitAdjustments().get(1).quantityAfter);
+        assertEquals(2, match.splitAdjustments.size());
+        assertEquals("A", match.splitAdjustments.get(0).oldIsin);
+        assertEquals("B", match.splitAdjustments.get(0).newIsin);
+        assertEquals(10, match.splitAdjustments.get(0).quantityBefore);
+        assertEquals(20, match.splitAdjustments.get(0).quantityAfter);
+        assertEquals("B", match.splitAdjustments.get(1).oldIsin);
+        assertEquals("C", match.splitAdjustments.get(1).newIsin);
+        assertEquals(20, match.splitAdjustments.get(1).quantityBefore);
+        assertEquals(60, match.splitAdjustments.get(1).quantityAfter);
+        assertEquals(16_666, match.splitAdjustments.get(1).unitBasisAfter);
         // The 20 shares sold use 333_333 of basis (1_000_000 * 20 / 60, truncated). Gain is 600_000 - 333_333.
-        assertEquals(266_667, engine.reports.get(2024).sales.get(0).getNetGains());
+        assertEquals(266_667, disposal.getNetGains());
     }
 
     @Test void independentSplitsDoNotAffectEachOtherOrOrdinaryTrades() throws Exception {
@@ -621,21 +726,25 @@ class StockSplitTest {
         TaxEngine engine = new TaxEngine(List.of(buyA, buyB, buyC, sellC, sellA, sellB), actions);
         engine.calculateTaxFull();
 
-        buyA = workingLot(engine, buyA);
-        buyB = workingLot(engine, buyB);
-        buyC = workingLot(engine, buyC);
-        assertEquals(20, buyA.getQuantity());
-        assertEquals(10_000, buyA.getEuroTotalPrice());
-        assertEquals(1, buyA.getSplitAdjustments().size());
-        assertEquals(18, buyB.getQuantity());
-        assertEquals(10_000, buyB.getEuroTotalPrice());
-        assertEquals(1, buyB.getSplitAdjustments().size());
-        assertEquals(5, buyC.getQuantity());
-        assertTrue(buyC.getSplitAdjustments().isEmpty());
+        List<SellReport> sales = engine.reports.get(2024).sales;
+        SellReport disposalC = sales.get(0);
+        SellReport disposalA = sales.get(1);
+        SellReport disposalB = sales.get(2);
+        OpenLot.Match matchC = disposalC.getMatchedPurchase();
+        OpenLot.Match matchA = disposalA.getMatchedPurchase();
+        OpenLot.Match matchB = disposalB.getMatchedPurchase();
+        assertEquals(10_000, matchA.netUnitPrice);
+        assertEquals(1, matchA.splitAdjustments.size());
+        assertEquals(20, matchA.splitAdjustments.get(0).quantityAfter);
+        assertEquals(10_000, matchB.netUnitPrice);
+        assertEquals(1, matchB.splitAdjustments.size());
+        assertEquals(18, matchB.splitAdjustments.get(0).quantityAfter);
+        assertEquals(5, matchC.quantity);
+        assertTrue(matchC.splitAdjustments.isEmpty());
         // The sales are C, A2, then B2 by date. Their gains are 5 * (7_000 - 5_000),
         // 10 * (15_000 - 10_000), and 6 * (12_000 - 10_000), respectively.
-        assertEquals(10_000, engine.reports.get(2024).sales.get(0).getNetGains());
-        assertEquals(50_000, engine.reports.get(2024).sales.get(1).getNetGains());
-        assertEquals(12_000, engine.reports.get(2024).sales.get(2).getNetGains());
+        assertEquals(10_000, disposalC.getNetGains());
+        assertEquals(50_000, disposalA.getNetGains());
+        assertEquals(12_000, disposalB.getNetGains());
     }
 }

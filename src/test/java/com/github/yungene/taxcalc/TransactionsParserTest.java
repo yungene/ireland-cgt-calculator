@@ -180,7 +180,7 @@ public class TransactionsParserTest {
 		// By March the December purchase and January buyback are both outside the recent-purchase window.
 		// FIFO sells the December lot's last share first.
 		// Its remaining EUR 9.0001 of basis exactly matches the March sale proceeds.
-		assertEquals("buy2", finalMatch.getBuyTransaction().getOrderId());
+		assertEquals("buy2", finalMatch.getSourcePurchase().getOrderId());
 		assertEquals(90_001, finalMatch.getBasis());
 		assertEquals(0, finalMatch.getNetGains());
 		// Annual proceeds are EUR 18.0001 in January plus EUR 9.0001 in March.
@@ -298,7 +298,7 @@ public class TransactionsParserTest {
 		engine.calculateTaxFull();
 		TaxReport report = engine.reports.get(2026);
 		assertEquals(1, report.sales.size());
-		assertEquals(100, report.sales.get(0).sellTrasaction.getQuantity());
+		assertEquals(100, report.sales.get(0).getSoldQuantity());
 		assertEquals(Transaction.euroToMil(50, 0), report.getTaxableNetGains());
 	}
 

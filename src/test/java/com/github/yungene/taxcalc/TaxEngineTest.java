@@ -350,8 +350,8 @@ public class TaxEngineTest {
 		engine.calculateTaxFull();
 
 		TaxReport report = engine.reports.get(2024);
-		assertEquals(recentBuy.getOrderId(), report.sales.get(0).getBuyTransaction().getOrderId());
-		assertEquals(oldBuy.getOrderId(), report.sales.get(1).getBuyTransaction().getOrderId());
+		assertEquals(recentBuy.getOrderId(), report.sales.get(0).getSourcePurchase().getOrderId());
+		assertEquals(oldBuy.getOrderId(), report.sales.get(1).getSourcePurchase().getOrderId());
 		// The two lots lose €10 and €5. Buying back half the shares leaves half the €15 loss allowable.
 		assertEquals(-Transaction.euroToMil(7, 50), report.getTaxableNetGains());
 	}
@@ -519,10 +519,10 @@ public class TaxEngineTest {
 			var actualTR2021 = te.reports.get(2021);
 			assertNotNull(actualTR2021);
 			assertEquals((fifoFourWeekRule ? txBuyA2 : txBuyA3).getOrderId(),
-					actualTR2021.sales.get(0).getBuyTransaction().getOrderId());
+					actualTR2021.sales.get(0).getSourcePurchase().getOrderId());
 			assertEquals((fifoFourWeekRule ? txBuyA3 : txBuyA2).getOrderId(),
-					actualTR2021.sales.get(1).getBuyTransaction().getOrderId());
-			assertEquals(txBuyA1.getOrderId(), actualTR2021.sales.get(2).getBuyTransaction().getOrderId());
+					actualTR2021.sales.get(1).getSourcePurchase().getOrderId());
+			assertEquals(txBuyA1.getOrderId(), actualTR2021.sales.get(2).getSourcePurchase().getOrderId());
 			// We make €2,000 on Stock B and €700 on the June sale of Stock A, matched against the 2020 lot.
 			// The March sales reduce that €2,700 by €300 + €150 with FIFO or €400 + €100 with LIFO.
 			assertEquals(Transaction.euroToMil(fifoFourWeekRule ? 2250 : 2200, 0), actualTR2021.getTaxableNetGains());
@@ -684,7 +684,7 @@ public class TaxEngineTest {
 
 		var actualTR2023 = te.reports.get(2023);
 		assertNotNull(actualTR2023);
-		assertEquals(txBuyA1.getOrderId(), actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
+		assertEquals(txBuyA1.getOrderId(), actualTR2023.sales.get(0).getSourcePurchase().getOrderId());
 		// The loss is 1,000 × (€3 - €2) and counts in full because there is no buyback.
 		assertEquals(-Transaction.euroToMil(1000, 0), actualTR2023.getTaxableNetGains());
 	}
@@ -705,7 +705,7 @@ public class TaxEngineTest {
 
 		var actualTR2023 = te.reports.get(2023);
 		assertNotNull(actualTR2023);
-		assertEquals(olderBuy.getOrderId(), actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
+		assertEquals(olderBuy.getOrderId(), actualTR2023.sales.get(0).getSourcePurchase().getOrderId());
 		// The December lot gives a loss of 1,000 × (€4 - €2), all allowable with no buyback.
 		assertEquals(-Transaction.euroToMil(2000, 0), actualTR2023.getTaxableNetGains());
 	}
@@ -805,11 +805,11 @@ public class TaxEngineTest {
 			assertNotNull(actualTR2023);
 			if (fifoFourWeekRule) {
 				// FIFO uses 1,000 shares at €5 and then 500 at €3. The €1,000 loss exceeds the €500 gain.
-				assertEquals(txBuyA1.getOrderId(), actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
+				assertEquals(txBuyA1.getOrderId(), actualTR2023.sales.get(0).getSourcePurchase().getOrderId());
 				assertEquals(-1 * Transaction.euroToMil(500, 0), actualTR2023.getTaxableNetGains());
 			} else {
 				// LIFO uses 1,000 shares at €3 and then 500 at €5. The €1,000 gain exceeds the €500 loss.
-				assertEquals(txBuyA2.getOrderId(), actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
+				assertEquals(txBuyA2.getOrderId(), actualTR2023.sales.get(0).getSourcePurchase().getOrderId());
 				assertEquals(Transaction.euroToMil(500, 0), actualTR2023.getTaxableNetGains());
 			}
 		}
@@ -836,9 +836,9 @@ public class TaxEngineTest {
 			var actualTR2023 = te.reports.get(2023);
 			assertNotNull(actualTR2023);
 			String firstLot = (fifoFourWeekRule ? txBuyA1 : txBuyA2).getOrderId();
-			assertEquals(firstLot, actualTR2023.sales.get(0).getBuyTransaction().getOrderId());
-			assertEquals(firstLot, actualTR2023.sales.get(1).getBuyTransaction().getOrderId());
-			assertEquals(60, actualTR2023.sales.get(1).getBuyTransaction().getQuantity());
+			assertEquals(firstLot, actualTR2023.sales.get(0).getSourcePurchase().getOrderId());
+			assertEquals(firstLot, actualTR2023.sales.get(1).getSourcePurchase().getOrderId());
+			assertEquals(60, actualTR2023.sales.get(1).getMatchedPurchase().quantity);
 			if (fifoFourWeekRule) {
 				// FIFO uses 40 then 60 shares from the €5 lot, losing €100 in total.
 				// The last 20 shares come from the €3 lot and gain €20.

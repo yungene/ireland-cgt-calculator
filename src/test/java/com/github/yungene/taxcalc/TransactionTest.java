@@ -21,12 +21,13 @@ class TransactionTest {
 	}
 
 	@Test
-	void rejectsCopiesWithZeroShares() {
+	void rejectsMatchingZeroShares() {
 		var buy = new Transaction(true, LocalDateTime.of(2024, 1, 1, 12, 0),
 				new Stock("Example", "ISIN"), 1, 10_000, 10_000, "buy", 0);
 
-		assertThrows(IllegalArgumentException.class, () -> buy.copyWithNewQuantity(0));
-		assertThrows(IllegalArgumentException.class, () -> buy.copyWithAllocatedNetAmount(0, 0));
+		OpenLot lot = new OpenLot(buy);
+		assertThrows(IllegalArgumentException.class, () -> lot.take(0));
+		assertEquals(1, lot.getQuantity());
 	}
 
 	@Test

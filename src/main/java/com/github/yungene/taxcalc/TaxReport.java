@@ -76,6 +76,7 @@ public class TaxReport {
 		long taxableGains = this.getTaxableNetGains();
 		sb.append(String.format("TaxReport for year %d. Total sales: %s. Total taxable gains are %s. Sales for the year were:\n",
 				this.year, Transaction.milToString(this.totalSales), Transaction.milToString(taxableGains)));
+		// TODO: Display each original sale once with its purchase-lot matches underneath.
 		for (var sp : sales) {
 			sb.append("\t");
 			sb.append(sp);
