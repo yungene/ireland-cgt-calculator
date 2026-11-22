@@ -1,6 +1,8 @@
 package com.github.yungene.taxcalc;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -18,16 +20,8 @@ class Transaction {
 		return 10000 * euros + 100 * cents;
 	}
 
-	public static long getEurosFromMil(long mil) {
-		return (long) (mil / 10000);
-	}
-
-	public static long getCentsFromMil(long mil) {
-		return (long) ((mil - Transaction.getEurosFromMil(mil) * 10000) / 100);
-	}
-
 	public static String milToString(long mil) {
-		return String.format("%d.%d", getEurosFromMil(mil), getCentsFromMil(mil));
+		return BigDecimal.valueOf(mil, 4).setScale(2, RoundingMode.HALF_UP).toPlainString();
 	}
 
 	private boolean isBuy;

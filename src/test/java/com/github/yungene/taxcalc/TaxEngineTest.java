@@ -12,6 +12,25 @@ import org.junit.jupiter.api.Test;
 public class TaxEngineTest {
 
 	@Test
+	void summaryRoundsAfterAddingSubCentLosses() {
+		Stock stock = new Stock("StockA", "IsinA");
+		var buy1 = new Transaction(true, LocalDateTime.of(2021, 2, 12, 12, 0), stock, 1,
+				50_499, 50_499, "b1", 2);
+		var buy2 = new Transaction(true, LocalDateTime.of(2021, 2, 13, 12, 0), stock, 1,
+				50_499, 50_499, "b2", 1);
+		var sell = new Transaction(false, LocalDateTime.of(2021, 5, 1, 12, 0), stock, 2,
+				50_250, 50_250, "s1", 0);
+		TaxEngine engine = new TaxEngine(List.of(sell, buy2, buy1));
+
+		engine.calculateTaxFull();
+
+		TaxReport report = engine.reports.get(2021);
+		// Each lot loses EUR 0.0249. The combined loss is EUR 0.0498.
+		assertEquals(-498, report.getTaxableNetGains());
+		assertTrue(report.prettyPrint().contains("Total sales: 10.05. Total taxable gains are -0.05."));
+	}
+
+	@Test
 	public void testTaxEngineSimpleSellProfitAfterBuy() {
 		Stock stockA = new Stock("StockA", "IsinA");
 		Stock stockB = new Stock("StockB", "IsinB");
