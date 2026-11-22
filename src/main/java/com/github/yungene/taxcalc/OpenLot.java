@@ -100,7 +100,7 @@ final class OpenLot {
 		final Transaction source;
 		final int quantity;
 		final long netAmount;
-		private final long grossUnitPrice;
+		final long grossUnitPrice;
 		final long netUnitPrice;
 		final List<StockSplitAdjustment> splitAdjustments;
 

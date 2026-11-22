@@ -39,6 +39,10 @@ public class SellReport {
 		return netGains;
 	}
 
+	Transaction getOriginalSale() {
+		return originalSale;
+	}
+
 	/**
 	 * Returns the original purchase with its broker quantity and amount.
 	 * See {@link #getMatchedPurchase()} for the portion used in this disposal and its split history.

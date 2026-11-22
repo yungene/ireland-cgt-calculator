@@ -86,7 +86,9 @@ public class TaxEngineTest {
 		TaxReport report = engine.reports.get(2021);
 		// Each lot loses EUR 0.0249. The combined loss is EUR 0.0498.
 		assertEquals(-498, report.getTaxableNetGains());
-		assertTrue(report.prettyPrint().contains("Total sales: 10.05. Total taxable gains are -0.05."));
+		String output = report.prettyPrint();
+		assertTrue(output.contains("Total sales           EUR 10.05"));
+		assertTrue(output.contains("Total taxable gains   EUR -0.05"));
 	}
 
 	@Test
@@ -319,7 +321,9 @@ public class TaxEngineTest {
 		assertEquals(-Transaction.euroToMil(25, 0), report.sales.get(1).getNetGains());
 		// One of two shares was bought back, leaving half of the €30 loss allowable.
 		assertEquals(-Transaction.euroToMil(15, 0), report.getTaxableNetGains());
-		assertTrue(report.prettyPrint().contains("Shares bought back 1 of 2. Restricted loss €15.0000."));
+		String output = report.prettyPrint();
+		assertTrue(output.contains("Four-week buyback  1 of 2 shares"));
+		assertTrue(output.contains("Restricted loss EUR 15.0000"));
 	}
 
 	@Test

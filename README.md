@@ -67,4 +67,7 @@ TODO:
 - Output current portfolio at the end of specified tax period.
 - Snapshotting, incremental updates
 - Detect stock splits automatically from broker exports.
+- Handle ETFs - no loss offsetting, separate totals, deemed disposal.
+    - DD might be hard as it requires the current price, so need to support that as well.
+- Support exchange rate CSVs for computing euro values from US brokers.
 

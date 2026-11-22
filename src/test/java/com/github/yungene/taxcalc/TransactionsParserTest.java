@@ -137,6 +137,7 @@ public class TransactionsParserTest {
 		assertEquals(-1_001, report.getTotalSales());
 		// Subtract EUR 2.00 of purchase basis from the negative proceeds to get a EUR 2.1001 loss.
 		assertEquals(-21_001, report.getTaxableNetGains());
+		assertTrue(report.prettyPrint().contains("After fees EUR -0.0500/share"));
 	}
 
 	@Test
@@ -190,7 +191,10 @@ public class TransactionsParserTest {
 		// loss, rounded up to EUR 1.6667. One restriction leaves EUR 3.3333 of allowable loss.
 		assertEquals(-33_333, report.getTaxableNetGains());
 		String output = report.prettyPrint();
-		assertTrue(output.contains("Shares bought back 1 of 3. Restricted loss €1.6667."));
+		String details = output.substring(output.indexOf("Sale details"));
+		String januarySale = details.substring(0, details.indexOf("  Sale 2  "));
+		assertTrue(januarySale.contains("Four-week buyback  1 of 3 shares"), output);
+		assertTrue(januarySale.contains("Restricted loss EUR 1.6667"), output);
 		assertEquals(1, output.split("Restricted loss", -1).length - 1);
 	}
 	
